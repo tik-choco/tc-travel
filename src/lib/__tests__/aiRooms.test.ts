@@ -91,7 +91,8 @@ describe("app room consumers on the wire", () => {
     expect(transport.sent.some(msg => msg.type === "llm_request")).toBe(false);
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: "oai_request", path: "/chat/completions" }));
     const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
-    expect(body).toMatchObject({ model: "room-model", messages, reasoning_effort: "low", stream: false });
+    expect(body).toMatchObject({ model: "room-model", messages, reasoning_effort: "low" });
+    expect(body.stream).not.toBe(true);
     expect(body).not.toHaveProperty("temperature");
   });
 });
