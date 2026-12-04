@@ -18,8 +18,10 @@ export function AlbumScreen() {
   const photos = useAlbumPhotos();
   const members = useMembers();
   const [profile] = useProfile();
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerPhotoId, setViewerPhotoId] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const viewerIndex = viewerPhotoId === null ? -1 : photos.findIndex((photo) => photo.id === viewerPhotoId);
+  if (viewerPhotoId !== null && viewerIndex === -1) setViewerPhotoId(null);
 
   // useMembers() is empty without a room, so fold the local profile in as a
   // synthetic member: your own solo photos then read as *yours* (name + emoji)
@@ -56,7 +58,7 @@ export function AlbumScreen() {
       ) : (
         <div class="album-grid">
           {photos.map((photo, i) => (
-            <PhotoThumb key={photo.id} photo={photo} index={i} onOpen={() => setViewerIndex(i)} />
+            <PhotoThumb key={photo.id} photo={photo} index={i} onOpen={() => setViewerPhotoId(photo.id)} />
           ))}
         </div>
       )}
@@ -68,17 +70,17 @@ export function AlbumScreen() {
 
       {addOpen && <AddPhotoSheet onClose={() => setAddOpen(false)} />}
 
-      {viewerIndex !== null && photos[viewerIndex] && (
+      {viewerIndex >= 0 && (
         <PhotoViewer
           photos={photos}
           index={viewerIndex}
           memberById={memberById}
           ownId={profile.id}
-          onClose={() => setViewerIndex(null)}
-          onIndexChange={setViewerIndex}
+          onClose={() => setViewerPhotoId(null)}
+          onIndexChange={(index) => setViewerPhotoId(photos[index].id)}
           onDelete={(photo) => {
             removeAlbumPhoto(photo);
-            setViewerIndex(null);
+            setViewerPhotoId(null);
           }}
         />
       )}
