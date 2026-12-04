@@ -30,7 +30,7 @@ function readPointer(key: string): string | null {
  *  localStorage pointer to its cid. Throws on failure — callers decide how to
  *  handle a failed persist (typically: keep the in-memory copy, warn, retry
  *  next write). */
-export async function mistKvSet(key: string, value: unknown): Promise<void> {
+export async function mistKvSet(key: string, value: unknown, strict = false): Promise<void> {
   await ensureMistNode();
   const bytes = new TextEncoder().encode(JSON.stringify(value));
   const cid = await storage_add(key, bytes);
@@ -38,6 +38,7 @@ export async function mistKvSet(key: string, value: unknown): Promise<void> {
   try {
     localStorage.setItem(pointerKey(key), cid);
   } catch (error) {
+    if (strict) throw error;
     console.warn(`tc-travel: failed to persist mistKv pointer for "${key}"`, error);
   }
 }

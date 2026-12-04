@@ -16,6 +16,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { DiaryEntry, EncounterPin, GeoPoint } from "../types";
 import { getProfile } from "../personal";
 import { mistKvGet, mistKvSet } from "../mistKv";
+import { appendNewById } from "../backup/mergeById";
 
 const PINS_KEY = "tc-travel:solo:pins";
 const PHOTOS_KEY = "tc-travel:solo:photos";
@@ -91,7 +92,7 @@ function useLocalVersion(): void {
 // and the mist-storage write is trailing-debounced.
 const KV_PERSIST_DELAY_MS = 800;
 
-function createKvList<T>(key: string) {
+function createKvList<T extends { id: string }>(key: string) {
   let cache: T[] | null = null;
   let loadPromise: Promise<void> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -119,7 +120,7 @@ function createKvList<T>(key: string) {
           // localStorage — never remove until the migrated copy is
           // confirmed written, so a failure here just leaves the old data.
           try {
-            await mistKvSet(key, legacy);
+            await mistKvSet(key, legacy, true);
             localStorage.removeItem(key);
           } catch (error) {
             console.warn(`tc-travel: migration of "${key}" to mist storage failed; keeping legacy localStorage copy`, error);
@@ -132,11 +133,11 @@ function createKvList<T>(key: string) {
     return loadPromise;
   }
 
-  function schedulePersist(list: T[]): void {
+  function schedulePersist(): void {
     if (persistTimer !== null) clearTimeout(persistTimer);
     persistTimer = setTimeout(() => {
       persistTimer = null;
-      void mistKvSet(key, list).catch((error) => {
+      chain = chain.then(() => mistKvSet(key, cache)).catch((error) => {
         console.warn(`tc-travel: failed to persist "${key}" to mist storage`, error);
       });
     }, KV_PERSIST_DELAY_MS);
@@ -170,11 +171,32 @@ function createKvList<T>(key: string) {
           const next = fn(cache ?? []);
           cache = next;
           notify();
-          schedulePersist(next);
+          schedulePersist();
         })
         .catch((error) => {
           console.warn(`tc-travel: failed to update "${key}"`, error);
         });
+    },
+    async snapshot(): Promise<T[]> {
+      await ensureLoaded();
+      await chain;
+      return cache ?? [];
+    },
+    restore(incoming: T[]): Promise<void> {
+      if (!incoming.length) return Promise.resolve();
+      const result = chain.then(async () => {
+        await ensureLoaded();
+        const current = cache ?? [];
+        const next = appendNewById(current, incoming, (entry) => entry.id);
+        if (next === current) return;
+        await mistKvSet(key, next, true);
+        if (persistTimer !== null) clearTimeout(persistTimer);
+        persistTimer = null;
+        cache = next;
+        notify();
+      });
+      chain = result.catch(() => {});
+      return result;
     },
   };
 }
@@ -216,13 +238,45 @@ async function putBlob(id: string, bytes: Uint8Array): Promise<void> {
 }
 
 export async function getLocalPhotoBytes(id: string): Promise<Uint8Array | null> {
+  return readPhotoValue<Uint8Array>(id);
+}
+
+async function readPhotoValue<T>(key: IDBValidKey): Promise<T | null> {
   const db = await openDb();
   try {
-    return await new Promise<Uint8Array | null>((resolve, reject) => {
+    return await new Promise<T | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(id);
-      req.onsuccess = () => resolve((req.result as Uint8Array | undefined) ?? null);
+      const req = tx.objectStore(STORE_NAME).get(key);
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
       req.onerror = () => reject(req.error ?? new Error("Failed to read photo bytes"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** Backup bytes for room photos are keyed by CID, leaving the replicated photo unchanged. */
+export function getRestoredRoomPhotoBytes(cid: string): Promise<Uint8Array | null> {
+  return readPhotoValue<Uint8Array>(["room", cid]);
+}
+
+export function getRememberedDriveFileId(photoId: string): Promise<string | null> {
+  return readPhotoValue<string>(["drive", photoId]);
+}
+
+/** Insert without overwriting an image or reference saved by an earlier capture/import. */
+export async function saveBackupPhotoValue(key: IDBValidKey, value: Uint8Array | string): Promise<void> {
+  const db = await openDb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const existing = store.getKey(key);
+      existing.onsuccess = () => {
+        if (existing.result === undefined) store.add(value, key);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("Failed to save backup photo"));
     });
   } finally {
     db.close();
@@ -332,6 +386,22 @@ export function localSnapshot(): { pins: EncounterPin[]; photos: LocalPhoto[]; d
     photos: loadList<LocalPhoto>(PHOTOS_KEY),
     diary: diaryList.get(),
   };
+}
+
+export async function readLocalMemoriesForBackup(): Promise<ReturnType<typeof localSnapshot>> {
+  const [pins, diary] = await Promise.all([pinsList.snapshot(), diaryList.snapshot()]);
+  return { pins, diary, photos: loadList<LocalPhoto>(PHOTOS_KEY) };
+}
+
+export async function restoreLocalMemories(incoming: ReturnType<typeof localSnapshot>): Promise<void> {
+  await pinsList.restore(incoming.pins);
+  await diaryList.restore(incoming.diary);
+  const current = loadList<LocalPhoto>(PHOTOS_KEY);
+  const next = appendNewById(current, incoming.photos, (photo) => photo.id);
+  if (next !== current) {
+    localStorage.setItem(PHOTOS_KEY, JSON.stringify(next));
+    notify();
+  }
 }
 
 /** True once the traveller has recorded anything solo — cheap sync check used to

@@ -3,9 +3,8 @@
 // block follows the OS), "light"/"dark" force a scheme. This module resolves
 // the profile's ThemePref to that attribute and keeps the PWA's
 // <meta name="theme-color"> in sync with the resolved scheme.
-import { useState } from "preact/hooks";
 import type { ThemePref } from "./types";
-import { getProfile, updateProfile } from "./personal";
+import { getProfile, useProfile } from "./personal";
 
 // Match styles/theme.css --surface for each scheme (browser chrome color).
 const META_THEME_LIGHT = "#fbf5ec";
@@ -34,11 +33,10 @@ if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
 }
 
 export function useThemeSetting(): [ThemePref, (pref: ThemePref) => void] {
-  const [pref, setPref] = useState<ThemePref>(() => getProfile().theme ?? "light");
+  const [profile, updateProfile] = useProfile();
   const set = (next: ThemePref) => {
     updateProfile({ theme: next });
     applyTheme(next);
-    setPref(next);
   };
-  return [pref, set];
+  return [profile.theme ?? "light", set];
 }

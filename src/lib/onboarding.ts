@@ -16,10 +16,11 @@ export function isOnboardingDone(): boolean {
   }
 }
 
-export function markOnboardingDone(): void {
+export function markOnboardingDone(strict = false): void {
   try {
     localStorage.setItem(DONE_KEY, "1");
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     // Non-fatal; worst case the wizard shows again next launch.
   }
 }

@@ -41,33 +41,55 @@ function openDb(): Promise<IDBDatabase> {
  *  load" exactly like "never saved". */
 export async function loadDocState(roomId: string): Promise<Uint8Array | null> {
   try {
-    const db = await openDb();
-    try {
-      return await new Promise<Uint8Array | null>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, "readonly");
-        const req = tx.objectStore(STORE_NAME).get(roomId);
-        req.onsuccess = () => {
-          const value = req.result as unknown;
-          resolve(value instanceof Uint8Array ? value : null);
-        };
-        req.onerror = () => reject(req.error ?? new Error("Failed to read ydoc state"));
-      });
-    } finally {
-      db.close();
-    }
+    return await readDocStateForBackup(roomId);
   } catch {
     return null;
   }
 }
 
-async function saveDocState(roomId: string, bytes: Uint8Array): Promise<void> {
+/** The backup path surfaces storage errors so they cannot look like an empty room. */
+export async function readDocStateForBackup(roomId: string): Promise<Uint8Array | null> {
   const db = await openDb();
   try {
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<Uint8Array | null>((resolve, reject) => {
+      const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(roomId);
+      req.onsuccess = () => {
+        const value: unknown = req.result;
+        if (value === undefined || value instanceof Uint8Array) resolve(value ?? null);
+        else reject(new Error("Invalid saved room state"));
+      };
+      req.onerror = () => reject(req.error ?? new Error("Failed to read ydoc state"));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** Read and write in one transaction so a debounced room save and a restore can overlap. */
+export async function updateDocState(
+  roomId: string,
+  merge: (current: Uint8Array | null) => Uint8Array,
+): Promise<Uint8Array> {
+  const db = await openDb();
+  try {
+    return await new Promise<Uint8Array>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(bytes, roomId);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("Failed to save ydoc state"));
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.get(roomId);
+      let next: Uint8Array;
+      req.onsuccess = () => {
+        try {
+          const value: unknown = req.result;
+          if (value !== undefined && !(value instanceof Uint8Array)) throw new Error("Invalid saved room state");
+          next = merge(value ?? null);
+          store.put(next, roomId);
+        } catch (error) {
+          reject(error);
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => resolve(next);
+      tx.onabort = () => reject(tx.error ?? new Error("Failed to save ydoc state"));
     });
   } finally {
     db.close();
@@ -80,7 +102,7 @@ type PersistWriter = (roomId: string, bytes: Uint8Array) => void;
 // tolerance as celebrate.ts's saveLedger (storage unavailable in private mode
 // etc. just means the doc won't be restorable; harmless).
 const defaultWriter: PersistWriter = (roomId, bytes) => {
-  void saveDocState(roomId, bytes).catch(() => {});
+  void updateDocState(roomId, (current) => current ? Y.mergeUpdates([current, bytes]) : bytes).catch(() => {});
 };
 
 let writer: PersistWriter = defaultWriter;

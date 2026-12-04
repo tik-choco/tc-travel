@@ -9,6 +9,7 @@ import { setMemberVrmBytes } from "../../lib/store";
 import { clearVrmBytes, loadVrmBytes, saveVrmBytes } from "../ar/vrmStorage";
 import { Avatar } from "../common/Avatar";
 import { AiSettingsPanel } from "./AiSettingsPanel";
+import { BackupSettings } from "./BackupSettings";
 import { requestOnboarding } from "../../lib/onboarding";
 
 interface SettingsSectionProps {
@@ -250,6 +251,8 @@ export function SettingsSection({ profile, onProfileChange }: SettingsSectionPro
           <Compass size={16} /> {t("settings.onboardingReplay")}
         </button>
       </div>
+
+      <BackupSettings />
 
       <h2 class="title-ornate guild-section-title">{t("settings.ai.title")}</h2>
       <AiSettingsPanel />

@@ -7,6 +7,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { DiaryEntry, EncounterPin, JoinedRoom, Photo, Profile } from "./types";
 import { mistKvGet, mistKvSet } from "./mistKv";
+import { appendNewById } from "./backup/mergeById";
 
 const PROFILE_KEY = "tc-travel:profile";
 const JOINED_ROOMS_KEY = "tc-travel:joinedRooms";
@@ -60,13 +61,15 @@ export function getProfile(): Profile {
 
 /** Non-hook setter for use outside components (avatar.ts, store.ts, etc.) — same
  *  merge-and-persist behavior as the setter useProfile() returns. */
-export function updateProfile(patch: Partial<Profile>): void {
-  cachedProfile = { ...getProfile(), ...patch };
+export function updateProfile(patch: Partial<Profile>, strict = false): void {
+  const next = { ...getProfile(), ...patch };
   try {
-    localStorage.setItem(PROFILE_KEY, JSON.stringify(cachedProfile));
+    localStorage.setItem(PROFILE_KEY, JSON.stringify(next));
   } catch (error) {
+    if (strict) throw error;
     console.warn("tc-travel: failed to persist profile update", error);
   }
+  cachedProfile = next;
   profileListeners.forEach((fn) => fn());
 }
 
@@ -84,7 +87,7 @@ export function useProfile(): [Profile, (patch: Partial<Profile>) => void] {
 
 // --- joined rooms --------------------------------------------------------
 
-function loadJoinedRooms(): JoinedRoom[] {
+export function getJoinedRooms(): JoinedRoom[] {
   try {
     const raw = localStorage.getItem(JOINED_ROOMS_KEY);
     return raw ? (JSON.parse(raw) as JoinedRoom[]) : [];
@@ -95,10 +98,11 @@ function loadJoinedRooms(): JoinedRoom[] {
 
 const joinedRoomsListeners = new Set<() => void>();
 
-function saveJoinedRooms(rooms: JoinedRoom[]): void {
+function saveJoinedRooms(rooms: JoinedRoom[], strict = false): void {
   try {
     localStorage.setItem(JOINED_ROOMS_KEY, JSON.stringify(rooms));
   } catch (error) {
+    if (strict) throw error;
     console.warn("tc-travel: failed to persist joined-rooms list", error);
   }
   joinedRoomsListeners.forEach((fn) => fn());
@@ -106,7 +110,7 @@ function saveJoinedRooms(rooms: JoinedRoom[]): void {
 
 /** Records/refreshes a room in the "recently opened" list. Called by store.ts on join/create. */
 export function touchJoinedRoom(roomId: string, name: string): void {
-  const rooms = loadJoinedRooms();
+  const rooms = getJoinedRooms();
   const idx = rooms.findIndex((r) => r.roomId === roomId);
   const entry: JoinedRoom = { roomId, name: name || rooms[idx]?.name || "", lastOpened: Date.now() };
   if (idx >= 0) rooms[idx] = entry;
@@ -116,7 +120,7 @@ export function touchJoinedRoom(roomId: string, name: string): void {
 
 /** Non-hook count for use outside components (onboarding.ts's fresh-install check). */
 export function joinedRoomCount(): number {
-  return loadJoinedRooms().length;
+  return getJoinedRooms().length;
 }
 
 export function useJoinedRooms(): JoinedRoom[] {
@@ -128,12 +132,12 @@ export function useJoinedRooms(): JoinedRoom[] {
       joinedRoomsListeners.delete(fn);
     };
   }, []);
-  return loadJoinedRooms().sort((a, b) => b.lastOpened - a.lastOpened);
+  return getJoinedRooms().sort((a, b) => b.lastOpened - a.lastOpened);
 }
 
 // --- streak ---------------------------------------------------------------
 
-interface StreakData {
+export interface StreakData {
   lastActiveDay: string; // "YYYY-MM-DD", local timezone
   count: number;
   /** high-water mark: the longest run ever achieved. Optional so streaks
@@ -155,10 +159,11 @@ function loadStreak(): StreakData {
   }
 }
 
-function saveStreak(streak: StreakData): void {
+function saveStreak(streak: StreakData, strict = false): void {
   try {
     localStorage.setItem(STREAK_KEY, JSON.stringify(streak));
   } catch (error) {
+    if (strict) throw error;
     console.warn("tc-travel: failed to persist usage streak", error);
   }
 }
@@ -216,7 +221,7 @@ export function longestStreakDays(): number {
 // each other, and the actual mist-storage write is trailing-debounced so a
 // burst of doc changes costs one write instead of one per change.
 
-interface JourneyStore {
+export interface JourneyStore {
   pins: EncounterPin[];
   photos: Omit<Photo, "cid">[];
   diary: Omit<DiaryEntry, "text">[];
@@ -275,7 +280,7 @@ function ensureJourneyLoaded(): Promise<void> {
         // localStorage — never remove until the migrated copy is confirmed
         // written, so a failure here just leaves the old data in place.
         try {
-          await mistKvSet(JOURNEY_KEY, legacy);
+          await mistKvSet(JOURNEY_KEY, legacy, true);
           localStorage.removeItem(JOURNEY_KEY);
         } catch (error) {
           console.warn("tc-travel: journey migration to mist storage failed; keeping legacy localStorage copy", error);
@@ -294,11 +299,11 @@ let journeyPersistTimer: ReturnType<typeof setTimeout> | null = null;
 /** Trailing-debounced mist-storage write (mirrors docPersist.ts's ~1s flush
  *  window) so a burst of recordJourney calls (e.g. a room's initial Yjs
  *  sync) costs one write, not one per pin/photo/diary change. */
-function scheduleJourneyPersist(journey: JourneyStore): void {
+function scheduleJourneyPersist(): void {
   if (journeyPersistTimer !== null) clearTimeout(journeyPersistTimer);
   journeyPersistTimer = setTimeout(() => {
     journeyPersistTimer = null;
-    void mistKvSet(JOURNEY_KEY, journey).catch((error) => {
+    journeyMergeChain = journeyMergeChain.then(() => mistKvSet(JOURNEY_KEY, journeyCache)).catch((error) => {
       console.warn("tc-travel: failed to persist journey mirror to mist storage", error);
     });
   }, JOURNEY_PERSIST_DELAY_MS);
@@ -353,13 +358,13 @@ export function recordJourney(
       const merged = mergeJourney(journeyCache ?? emptyJourney(), snapshot);
       journeyCache = merged;
       notifyJourney();
-      scheduleJourneyPersist(merged);
+      scheduleJourneyPersist();
     })
     .catch((error) => {
       console.warn("tc-travel: journey mirror update failed", error);
     });
 
-  const rooms = loadJoinedRooms();
+  const rooms = getJoinedRooms();
   const idx = rooms.findIndex((r) => r.roomId === roomId);
   if (idx >= 0) {
     rooms[idx] = { ...rooms[idx], lastOpened: Date.now() };
@@ -398,6 +403,79 @@ export function useJourney(): {
     diary: journey.diary,
     streakDays: currentStreakDays(),
     longestStreakDays: longestStreakDays(),
-    roomCount: loadJoinedRooms().length,
+    roomCount: getJoinedRooms().length,
   };
+}
+
+export async function readPersonalForBackup(): Promise<{ profile: Profile; streak: StreakData; journey: JourneyStore }> {
+  await ensureJourneyLoaded();
+  await journeyMergeChain;
+  return { profile: getProfile(), streak: loadStreak(), journey: journeyCache ?? emptyJourney() };
+}
+
+export function restoreProfile(incoming: Profile, hasSoloMemories: boolean): void {
+  const current = getProfile();
+  const defaultName = !current.name.trim() || current.name === DEFAULT_PROFILE_NAME;
+  const fresh = defaultName && !hasSoloMemories && joinedRoomCount() === 0;
+  const next: Profile = {
+    id: fresh ? incoming.id : current.id,
+    name: defaultName ? incoming.name : current.name,
+    color: !current.color || (fresh && PROFILE_COLORS.includes(current.color)) ? incoming.color : current.color,
+    avatarEmoji: !current.avatarEmoji || (fresh && AVATAR_EMOJIS.includes(current.avatarEmoji)) ? incoming.avatarEmoji : current.avatarEmoji,
+    avatarImage: current.avatarImage || incoming.avatarImage,
+    language: !current.language || current.language === "auto" ? incoming.language : current.language,
+    theme: !current.theme || current.theme === "light" ? (incoming.theme ?? current.theme) : current.theme,
+    showHomeVrm: current.showHomeVrm ?? incoming.showHomeVrm,
+    cardMessage: current.cardMessage || incoming.cardMessage,
+  };
+  if (Object.entries(next).some(([key, value]) => current[key as keyof Profile] !== value)) updateProfile(next, true);
+}
+
+export function restoreJoinedRooms(incoming: JoinedRoom[]): void {
+  const current = getJoinedRooms();
+  const byId = new Map(current.map((room) => [room.roomId, room]));
+  let changed = false;
+  for (const room of incoming) {
+    const existing = byId.get(room.roomId);
+    const name = existing?.name || room.name;
+    const lastOpened = Math.max(existing?.lastOpened ?? 0, room.lastOpened);
+    if (!existing || name !== existing.name || lastOpened !== existing.lastOpened) {
+      byId.set(room.roomId, { roomId: room.roomId, name, lastOpened });
+      changed = true;
+    }
+  }
+  if (changed) saveJoinedRooms([...byId.values()], true);
+}
+
+export function restoreStreak(incoming: StreakData): void {
+  const current = loadStreak();
+  const [earlier, later] = current.lastActiveDay < incoming.lastActiveDay ? [current, incoming] : [incoming, current];
+  const days = (Date.parse(later.lastActiveDay) - Date.parse(earlier.lastActiveDay)) / 86_400_000;
+  // A new installation has already counted today's visit. Carry forward the
+  // backed-up run when it ended yesterday, and use the longer run on a tie.
+  const count = Math.max(later.count, days === 1 ? earlier.count + 1 : days === 0 ? earlier.count : 0);
+  const longest = Math.max(count, current.longest ?? current.count, incoming.longest ?? incoming.count);
+  if (later.lastActiveDay !== current.lastActiveDay || count !== current.count || longest !== (current.longest ?? current.count)) {
+    saveStreak({ lastActiveDay: later.lastActiveDay, count, longest }, true);
+    notifyJourney();
+  }
+}
+
+export function restoreJourney(incoming: JourneyStore): Promise<void> {
+  const result = journeyMergeChain.then(async () => {
+    await ensureJourneyLoaded();
+    const current = journeyCache ?? emptyJourney();
+    const pins = appendNewById(current.pins, incoming.pins, (pin) => pin.id);
+    const photos = appendNewById(current.photos, incoming.photos, (photo) => photo.id);
+    const diary = appendNewById(current.diary, incoming.diary, (entry) => entry.id);
+    if (pins === current.pins && photos === current.photos && diary === current.diary) return;
+    const next = { pins, photos, diary };
+    await mistKvSet(JOURNEY_KEY, next, true);
+    if (journeyPersistTimer !== null) clearTimeout(journeyPersistTimer);
+    journeyPersistTimer = null;
+    journeyCache = next;
+    notifyJourney();
+  });
+  journeyMergeChain = result.catch(() => {});
+  return result;
 }

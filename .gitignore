@@ -24,7 +24,8 @@ dist-ssr
 # Claude Code session artifacts
 .claude/
 
-docs/
+/docs/*
+!/docs/backup-restore.md
 
 # Editor directories and files
 .vscode/*

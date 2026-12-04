@@ -18,6 +18,7 @@ import { CollabSession, isValidRoomId, type PeerInfo, type CompanionPose } from 
 export type { CompanionPose };
 import { attachDocPersistence, loadDocState } from "./docPersist";
 import { getProfile, recordJourney, touchJoinedRoom } from "./personal";
+import { getRestoredRoomPhotoBytes } from "./local/localMemories";
 import type { DiaryEntry, EncounterPin, Member, Photo, RoomMeta } from "./types";
 
 // --- session singleton ------------------------------------------------
@@ -346,6 +347,11 @@ export function inRoom(): boolean {
   return active !== null;
 }
 
+/** Backs up current edits that may still be inside the persistence debounce window. */
+export function getActiveRoomDoc(roomId: string): Y.Doc | null {
+  return active?.roomId === roomId ? active.session.doc : null;
+}
+
 export function useSession(): {
   roomId: string;
   meta: RoomMeta;
@@ -445,6 +451,13 @@ export function removePhoto(id: string): void {
 const photoUrlCache = new Map<string, string>();
 const RETRY_DELAYS_MS = [0, 1000, 3000, 9000]; // first attempt immediate, then 1s/3s/9s backoff
 
+export async function getRoomPhotoBytes(cid: string): Promise<Uint8Array> {
+  const restored = await getRestoredRoomPhotoBytes(cid).catch(() => null);
+  if (restored) return restored;
+  await ensureMistNode();
+  return new Uint8Array(await storage_get(cid));
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -470,8 +483,7 @@ export function usePhotoUrl(photo: Photo | null): string | null {
         if (delay > 0) await sleep(delay);
         if (cancelled) return;
         try {
-          await ensureMistNode();
-          const bytes = await storage_get(photo.cid);
+          const bytes = await getRoomPhotoBytes(photo.cid);
           // Re-wrap: mistlib's Uint8Array return type isn't pinned to a
           // plain ArrayBuffer (vs. ArrayBufferLike/SharedArrayBuffer),
           // which BlobPart requires.

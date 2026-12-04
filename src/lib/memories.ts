@@ -14,12 +14,11 @@
 import { useEffect, useState } from "preact/hooks";
 import type { AlbumPhoto, DiaryEntry, EncounterPin, Photo } from "./types";
 import { getProfile, useJourney } from "./personal";
-import { ensureMistNode } from "./mistNode";
-import { storage_get } from "@tik-choco/mistlib-web";
 import {
   addDiaryEntry,
   addPhoto,
   addPin,
+  getRoomPhotoBytes,
   inRoom,
   photosSnapshot,
   removeDiaryEntry,
@@ -166,8 +165,7 @@ export function albumPhotosSnapshot(): AlbumPhoto[] {
 export async function getAlbumPhotoBytes(photo: AlbumPhoto): Promise<Uint8Array | null> {
   if (photo.source === "local") return getLocalPhotoBytes(photo.id);
   if (!photo.cid) return null;
-  await ensureMistNode();
-  return new Uint8Array(await storage_get(photo.cid));
+  return getRoomPhotoBytes(photo.cid);
 }
 
 const localUrlCache = new Map<string, string>();

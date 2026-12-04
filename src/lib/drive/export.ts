@@ -90,7 +90,7 @@ function saveState(state: DriveExportState): void {
   }
 }
 
-function fileRecordId(photoId: string): string {
+export function photoDriveFileId(photoId: string): string {
   return `file-travel-${photoId}`;
 }
 
@@ -99,8 +99,14 @@ function fileRecordId(photoId: string): string {
 export function isPhotoExported(photoId: string): boolean {
   const state = loadState();
   if (!state) return false;
-  const id = fileRecordId(photoId);
+  const id = photoDriveFileId(photoId);
   return state.files.some((file) => file.id === id);
+}
+
+/** Stable drive-index ID, safe to put in a travel backup without the folder key. */
+export function getExportedPhotoFileId(photoId: string): string | null {
+  const id = photoDriveFileId(photoId);
+  return loadState()?.files.some((file) => file.id === id && file.lastCid) ? id : null;
 }
 
 function pad(value: number, length = 2): string {
@@ -247,7 +253,7 @@ async function doExportPhoto(input: ExportPhotoInput): Promise<void> {
   const dataUrl = dataUrlFromBytes(input.bytes, MIME_TYPE);
   const name = deriveFileName(input.caption, input.at);
 
-  const fileId = fileRecordId(input.photoId);
+  const fileId = photoDriveFileId(input.photoId);
   const existingIndex = state.files.findIndex((file) => file.id === fileId);
 
   let fileRecord: FileRecord;

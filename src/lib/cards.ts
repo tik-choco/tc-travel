@@ -6,6 +6,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { getProfile } from "./personal";
 import type { Card } from "./types";
+import { appendNewById } from "./backup/mergeById";
 
 const CARDS_KEY = "tc-travel:cards";
 
@@ -22,8 +23,8 @@ let cachedCards: Card[] | null = null;
 const cardListeners = new Set<() => void>();
 
 function saveCards(cards: Card[]): void {
-  cachedCards = cards;
   localStorage.setItem(CARDS_KEY, JSON.stringify(cards));
+  cachedCards = cards;
   cardListeners.forEach((fn) => fn());
 }
 
@@ -69,4 +70,10 @@ export function addReceivedCard(card: Omit<Card, "receivedAt">): void {
 
 export function removeCard(id: string): void {
   saveCards(getCards().filter((c) => c.id !== id));
+}
+
+export function restoreCards(incoming: Card[]): void {
+  const current = getCards();
+  const next = appendNewById(current, incoming, (card) => card.id);
+  if (next !== current) saveCards(next.sort((a, b) => (b.receivedAt ?? 0) - (a.receivedAt ?? 0)));
 }
