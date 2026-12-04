@@ -65,11 +65,15 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
     try {
       const { bytes, width, height } = await compressImage(item.file);
       patch(item.key, { status: "locating", bytes, width, height });
-      const pos = await getGeoOnce();
       let geo: GeoPoint | null = null;
-      if (pos) {
-        const countryCode = await lookupCountry(pos.coords.latitude, pos.coords.longitude);
-        geo = { lat: pos.coords.latitude, lng: pos.coords.longitude, countryCode };
+      try {
+        const pos = await getGeoOnce();
+        if (pos) {
+          const countryCode = await lookupCountry(pos.coords.latitude, pos.coords.longitude);
+          geo = { lat: pos.coords.latitude, lng: pos.coords.longitude, countryCode };
+        }
+      } catch {
+        // Location is optional once the photo is compressed.
       }
       patch(item.key, { status: "ready", geo });
     } catch {
