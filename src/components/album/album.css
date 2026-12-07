@@ -139,6 +139,70 @@
   margin: 0;
 }
 
+.sheet-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sheet-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--outline-variant);
+  background: color-mix(in srgb, var(--on-surface) 6%, transparent);
+  color: var(--on-surface-variant);
+  font-size: 0.7rem;
+}
+
+.sheet-location-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 0.85rem;
+  color: var(--on-surface-variant);
+}
+
+.sheet-location-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 44px;
+}
+
+.sheet-location-hint {
+  margin: 0 0 0 2.1rem;
+  font-size: 0.75rem;
+  color: var(--on-surface-variant);
+}
+
+.sheet-location-failed {
+  color: var(--error);
+}
+
+.pending-location-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--on-surface-variant);
+}
+
+.pending-location-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--outline-variant);
+  color: var(--on-surface);
+  font-size: 12px;
+}
+
 .sheet-choice-row {
   display: flex;
   flex-direction: column;

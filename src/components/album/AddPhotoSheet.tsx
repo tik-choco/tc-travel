@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { Camera, ImagePlus, LoaderCircle, Trash2, X } from "lucide-preact";
+import { Camera, ImagePlus, LoaderCircle, MapPin, MapPinPlus, Trash2, X } from "lucide-preact";
 import { addPhotoAuto } from "../../lib/memories";
 import { compressImage } from "../../lib/photo";
-import { lookupCountry } from "../../lib/geo";
-import { useT } from "../../lib/i18n";
+import { countryName, lookupCountry } from "../../lib/geo";
+import { useSession } from "../../lib/store";
+import { getLanguage, useT } from "../../lib/i18n";
 import type { GeoPoint } from "../../lib/types";
+import {
+  DEFAULT_ATTACH_LOCATION,
+  createPhotoLocator,
+  defaultIncludeLocation,
+  getBrowserPosition,
+  resolvePhotoGeo,
+  type PhotoSource,
+} from "./photoLocation";
 
-type PendingStatus = "compressing" | "locating" | "ready" | "saving" | "done" | "error";
+type PendingStatus = "compressing" | "ready" | "saving" | "done" | "error";
+type HereState = "idle" | "locating" | "ready" | "failed";
 
 interface PendingPhoto {
   key: string;
@@ -17,32 +27,24 @@ interface PendingPhoto {
   bytes: Uint8Array | null;
   width: number;
   height: number;
-  geo: GeoPoint | null;
+  /** Whether this photo keeps the location when "Add location" is on. Camera
+   * shots start with it; photos picked from the device start without it. */
+  includeGeo: boolean;
 }
 
 interface AddPhotoSheetProps {
   onClose: () => void;
 }
 
-/** Best-effort one-shot geolocation: 5s timeout, resolves null on deny/timeout
- * instead of rejecting, so callers never need a try/catch. */
-function getGeoOnce(): Promise<GeolocationPosition | null> {
-  return new Promise((resolve) => {
-    if (!("geolocation" in navigator)) {
-      resolve(null);
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => resolve(pos),
-      () => resolve(null),
-      { timeout: 5000, maximumAge: 60_000 },
-    );
-  });
-}
-
 export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
   const t = useT();
+  const session = useSession();
   const [pending, setPending] = useState<PendingPhoto[]>([]);
+  // Location is opt-in: nothing is requested until the user turns this on.
+  const [attachLocation, setAttachLocation] = useState(DEFAULT_ATTACH_LOCATION);
+  const [here, setHere] = useState<GeoPoint | null>(null);
+  const [hereState, setHereState] = useState<HereState>("idle");
+  const locatorRef = useRef(createPhotoLocator({ getPosition: getBrowserPosition, lookupCountry }));
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
 
@@ -64,24 +66,26 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
   const processOne = async (item: PendingPhoto) => {
     try {
       const { bytes, width, height } = await compressImage(item.file);
-      patch(item.key, { status: "locating", bytes, width, height });
-      let geo: GeoPoint | null = null;
-      try {
-        const pos = await getGeoOnce();
-        if (pos) {
-          const countryCode = await lookupCountry(pos.coords.latitude, pos.coords.longitude);
-          geo = { lat: pos.coords.latitude, lng: pos.coords.longitude, countryCode };
-        }
-      } catch {
-        // Location is optional once the photo is compressed.
-      }
-      patch(item.key, { status: "ready", geo });
+      patch(item.key, { status: "ready", bytes, width, height });
     } catch {
       patch(item.key, { status: "error" });
     }
   };
 
-  const handleFiles = (files: FileList | null) => {
+  const locateHere = () => {
+    setHereState("locating");
+    void locatorRef.current.locate().then((geo) => {
+      setHere(geo);
+      setHereState(geo ? "ready" : "failed");
+    });
+  };
+
+  const toggleAttachLocation = (on: boolean) => {
+    setAttachLocation(on);
+    if (on && (hereState === "idle" || hereState === "failed")) locateHere();
+  };
+
+  const handleFiles = (files: FileList | null, source: PhotoSource) => {
     if (!files || files.length === 0) return;
     const items: PendingPhoto[] = Array.from(files).map((file) => ({
       key: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -92,7 +96,7 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
       bytes: null,
       width: 0,
       height: 0,
-      geo: null,
+      includeGeo: defaultIncludeLocation(source),
     }));
     setPending((list) => [...list, ...items]);
     for (const item of items) void processOne(item);
@@ -114,11 +118,15 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
     for (const item of ready) {
       patch(item.key, { status: "saving" });
       try {
+        // A failed lookup was already shown as "saving without location", so
+        // don't silently retry it here.
+        const attach = attachLocation && hereState !== "failed";
+        const geo = await resolvePhotoGeo(attach, item.includeGeo, locatorRef.current);
         // Routes to the room Y.Doc when in a party, else the local solo store —
         // capture works with or without peers.
         await addPhotoAuto(item.bytes as Uint8Array, {
           caption: item.caption.trim(),
-          geo: item.geo,
+          geo,
           width: item.width,
           height: item.height,
           arShot: false,
@@ -135,8 +143,6 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
     switch (status) {
       case "compressing":
         return t("album.status.compressing");
-      case "locating":
-        return t("album.status.locating");
       case "ready":
         return t("album.status.ready");
       case "saving":
@@ -148,11 +154,51 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
     }
   };
 
+  const placeLabel = (geo: GeoPoint) =>
+    geo.countryCode ? countryName(geo.countryCode, getLanguage()) : t("album.locationUnnamed");
+
+  const renderLocation = (item: PendingPhoto) => {
+    const locked = item.status === "saving" || item.status === "done";
+    if (!item.includeGeo) {
+      return (
+        <span class="pending-location-row">
+          <span>{t("album.noLocation")}</span>
+          {!locked && (
+            <button type="button" class="pending-location-btn" onClick={() => patch(item.key, { includeGeo: true })}>
+              <MapPinPlus size={14} /> {t("album.addLocation")}
+            </button>
+          )}
+        </span>
+      );
+    }
+    if (hereState === "locating" || !here) {
+      return (
+        <span class="pending-location-row">
+          <LoaderCircle class="spin" size={14} /> {t("album.status.locating")}
+        </span>
+      );
+    }
+    return (
+      <span class="pending-location-row">
+        <MapPin size={14} />
+        <span>{placeLabel(here)}</span>
+        {!locked && (
+          <button type="button" class="pending-location-btn" onClick={() => patch(item.key, { includeGeo: false })}>
+            <X size={14} /> {t("album.removeLocation")}
+          </button>
+        )}
+      </span>
+    );
+  };
+
   return (
     <div class="modal-backdrop" role="dialog" aria-modal="true">
       <div class="modal-card sheet">
         <div class="sheet-handle" />
-        <h2 class="sheet-title title-ornate">{t("album.pickerTitle")}</h2>
+        <div class="sheet-title-row">
+          <h2 class="sheet-title title-ornate">{t("album.pickerTitle")}</h2>
+          <span class="sheet-scope-badge">{session ? t("album.scopeParty") : t("album.scopePrivate")}</span>
+        </div>
 
         <div class="sheet-choice-row">
           <button
@@ -171,6 +217,24 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
           </button>
         </div>
 
+        <div class="sheet-location-toggle">
+          <label class="sheet-location-label">
+            <input
+              type="checkbox"
+              checked={attachLocation}
+              disabled={isSaving}
+              onChange={(e) => toggleAttachLocation((e.target as HTMLInputElement).checked)}
+            />
+            {t("album.attachLocation")}
+          </label>
+          <p class="sheet-location-hint">
+            {session ? t("album.attachLocationHintParty") : t("album.attachLocationHint")}
+          </p>
+          {attachLocation && hereState === "failed" && (
+            <p class="sheet-location-hint sheet-location-failed">{t("album.locationFailed")}</p>
+          )}
+        </div>
+
         <input
           ref={cameraInputRef}
           type="file"
@@ -178,7 +242,7 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
           capture="environment"
           class="visually-hidden"
           onChange={(e) => {
-            handleFiles(e.currentTarget.files);
+            handleFiles(e.currentTarget.files, "camera");
             e.currentTarget.value = "";
           }}
         />
@@ -189,7 +253,7 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
           multiple
           class="visually-hidden"
           onChange={(e) => {
-            handleFiles(e.currentTarget.files);
+            handleFiles(e.currentTarget.files, "files");
             e.currentTarget.value = "";
           }}
         />
@@ -209,11 +273,12 @@ export function AddPhotoSheet({ onClose }: AddPhotoSheetProps) {
                     onInput={(e) => patch(item.key, { caption: (e.target as HTMLInputElement).value })}
                   />
                   <span class="pending-status-row">
-                    {(item.status === "compressing" || item.status === "locating" || item.status === "saving") && (
+                    {(item.status === "compressing" || item.status === "saving") && (
                       <LoaderCircle class="spin" size={14} />
                     )}
                     {statusLabel(item.status)}
                   </span>
+                  {attachLocation && hereState !== "failed" && renderLocation(item)}
                 </div>
                 {item.status !== "saving" && item.status !== "done" && (
                   <button
