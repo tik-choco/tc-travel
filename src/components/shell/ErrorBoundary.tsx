@@ -5,6 +5,12 @@ import { translate } from "../../lib/i18n";
 
 interface Props {
   children: ComponentChildren;
+  /** Scoped use: render this instead of the full-screen crash panel, so an
+   *  optional widget (e.g. the 3D companion) can fail without blanking the
+   *  surrounding screen. */
+  fallback?: ComponentChildren;
+  /** Notified once when a descendant throws. */
+  onError?: (error: unknown) => void;
 }
 
 interface State {
@@ -21,10 +27,12 @@ export class ErrorBoundary extends Component<Props, State> {
 
   override componentDidCatch(error: unknown) {
     console.error("tc-travel: caught render error", error);
+    this.props.onError?.(error);
   }
 
   override render() {
     if (this.state.error) {
+      if (this.props.fallback !== undefined) return this.props.fallback;
       return (
         <div class="error-boundary-screen">
           <div class="panel error-boundary-panel">

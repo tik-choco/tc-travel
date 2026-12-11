@@ -172,7 +172,16 @@ export function AvatarScreen() {
     const container = overlayRef.current;
     if (!container) return;
 
-    const arScene = createArScene(container);
+    let arScene: ArScene;
+    try {
+      arScene = createArScene(container);
+    } catch (err) {
+      // No WebGL on this device: keep the screen usable (no 3D companion)
+      // instead of letting the throw blank the whole app.
+      console.warn("tc-travel: 3D companion unavailable", err);
+      showToast(t("avatar.webglUnavailable"));
+      return;
+    }
     arSceneRef.current = arScene;
 
     const placeholder = createPlaceholderCompanion();

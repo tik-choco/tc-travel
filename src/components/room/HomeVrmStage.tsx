@@ -24,6 +24,10 @@ export interface HomeVrmStageProps {
    *  the companion is "asleep" until your journey begins. Defaults to true so
    *  existing callers keep the lively behaviour. */
   animate?: boolean;
+  /** The 3D renderer itself could not start (no WebGL, context creation
+   *  failed). Home swaps the stage for the flat portrait so the rest of the
+   *  screen keeps working. Optional so a missing handler only hides the stage. */
+  onRenderUnavailable?: () => void;
 }
 
 /** Fallback eye level when a model has no humanoid head bone. */
@@ -54,7 +58,7 @@ function applyDormantLook(root: Object3D): () => void {
   return () => restores.forEach((restore) => restore());
 }
 
-export function HomeVrmStage({ bytes, onError, animate = true }: HomeVrmStageProps) {
+export function HomeVrmStage({ bytes, onError, animate = true, onRenderUnavailable }: HomeVrmStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [companion, setCompanion] = useState<Companion | null>(null);
   const [headY, setHeadY] = useState(DEFAULT_HEAD_Y);
@@ -65,6 +69,8 @@ export function HomeVrmStage({ bytes, onError, animate = true }: HomeVrmStagePro
   // fresh inline callback.
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onRenderUnavailableRef = useRef(onRenderUnavailable);
+  onRenderUnavailableRef.current = onRenderUnavailable;
 
   useEffect(() => {
     const onVisibility = () => setPageVisible(!document.hidden);
@@ -123,7 +129,17 @@ export function HomeVrmStage({ bytes, onError, animate = true }: HomeVrmStagePro
   useEffect(() => {
     const container = containerRef.current;
     if (!container || !companion || !pageVisible) return;
-    const arScene = createArScene(container);
+    let arScene: ReturnType<typeof createArScene>;
+    try {
+      arScene = createArScene(container);
+    } catch (err) {
+      // WebGL unavailable (disabled GPU, blocked context, lost budget): the
+      // companion is decoration, so degrade instead of letting the throw reach
+      // the app-wide ErrorBoundary and take journals/map/photos down with it.
+      console.warn("tc-travel: home 3D stage unavailable", err);
+      onRenderUnavailableRef.current?.();
+      return;
+    }
     // Cozy bust framing: chest at center, head in the upper third.
     arScene.camera.position.set(0, headY - 0.05, 0.95);
     arScene.camera.lookAt(0, headY - 0.16, 0);

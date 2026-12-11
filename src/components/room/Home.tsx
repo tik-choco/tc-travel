@@ -1,6 +1,6 @@
 import "./room.i18n";
 import "./homeFirstSteps.css";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   ScanLine,
   Plus,
@@ -28,6 +28,8 @@ import { tWithFallback } from "../guild/fallback";
 import { QrModal } from "./QrModal";
 import { AvatarSheet } from "./AvatarSheet";
 import { HomeVrmStageLazy } from "./HomeVrmStageLazy";
+import { supportsWebGL } from "../map/globe/supportsWebgl";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { SoloWelcome } from "./SoloWelcome";
 import { hasLocalMemories } from "../../lib/local/localMemories";
 
@@ -112,6 +114,12 @@ export function Home({
   const [vrmBytes, setVrmBytes] = useState<Uint8Array | null>(null);
   const [vrmFailed, setVrmFailed] = useState(false);
   const [vrmVersion, setVrmVersion] = useState(0);
+  // 3D is optional: without WebGL (GPU disabled, blocked context) Home falls
+  // back to the flat portrait hero instead of crashing — journals, map and
+  // photos must stay usable. Probed once; a late context failure also flips it.
+  const webglAvailable = useMemo(() => supportsWebGL(), []);
+  const [stageUnavailable, setStageUnavailable] = useState(false);
+  const show3dStage = profile.showHomeVrm !== false && webglAvailable && !stageUnavailable;
   const [avatarSheetOpen, setAvatarSheetOpen] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -187,7 +195,7 @@ export function Home({
   return (
     <div class="screen" aria-label={t("home.title")}>
       <div class="home-hero">
-        {profile.showHomeVrm !== false ? (
+        {show3dStage ? (
           // The 3D companion always greets you — a VRM if you've loaded one, the
           // placeholder golem otherwise (or when a VRM failed to parse), so the
           // wake-up reward is never invisible. Tapping it opens avatar management.
@@ -197,16 +205,19 @@ export function Home({
             aria-label={t("home.avatarManage")}
             onClick={() => setAvatarSheetOpen(true)}
           >
-            <HomeVrmStageLazy
-              key={vrmVersion}
-              bytes={vrmFailed ? undefined : (vrmBytes ?? undefined)}
-              animate={companionWake}
-              onError={() => setVrmFailed(true)}
-            />
+            <ErrorBoundary fallback={null} onError={() => setStageUnavailable(true)}>
+              <HomeVrmStageLazy
+                key={vrmVersion}
+                bytes={vrmFailed ? undefined : (vrmBytes ?? undefined)}
+                animate={companionWake}
+                onError={() => setVrmFailed(true)}
+                onRenderUnavailable={() => setStageUnavailable(true)}
+              />
+            </ErrorBoundary>
           </button>
         ) : (
-          // The 3D companion is toggled off (showHomeVrm === false) — show the
-          // photo portrait instead, and route taps to the management sheet so
+          // The 3D companion is toggled off (showHomeVrm === false) or 3D can't
+          // render on this device — show the photo portrait instead, and route taps to the management sheet so
           // the toggle stays reachable from Home.
           <button
             type="button"

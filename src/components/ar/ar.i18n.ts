@@ -27,6 +27,16 @@ registerTranslations({
     pt: "Fechar câmera",
   },
   // Shown if the stored VRM fails to parse when this overlay loads it.
+  "ar.webglUnavailable": {
+    en: "3D display isn't available on this device, so your companion can't appear here.",
+    ja: "この端末では3D表示を使えないため、相棒を表示できません。",
+    zh: "此设备无法使用3D显示，因此无法显示伙伴。",
+    ko: "이 기기에서는 3D 표시를 사용할 수 없어 동료를 표시할 수 없어요.",
+    es: "Este dispositivo no admite la vista 3D, así que tu compañero no puede aparecer aquí.",
+    fr: "L'affichage 3D n'est pas disponible sur cet appareil : votre compagnon ne peut pas apparaître ici.",
+    de: "3D-Darstellung ist auf diesem Gerät nicht verfügbar, daher kann dein Begleiter hier nicht erscheinen.",
+    pt: "A exibição 3D não está disponível neste dispositivo, então seu companheiro não pode aparecer aqui.",
+  },
   "ar.summonError": {
     en: "The spirit resisted binding. Try another file.",
     ja: "精霊の結びに失敗しました。別のファイルをお試しください。",
