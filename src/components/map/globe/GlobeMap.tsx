@@ -49,13 +49,15 @@ export interface GlobeMapProps {
    *  here" button in a drill-down can reach back into this sheet without
    *  either module importing the other. */
   recordAtRef?: { current: ((loc: PickedLocation) => void) | null };
+  /** The 3D scene could not start — the orchestrator swaps in the 2D map. */
+  onRenderUnavailable?: () => void;
 }
 
 const REVEAL_ANIM_MS = 1400;
 const DEFAULT_DRILLDOWN = ["jp"];
 
 /** The fog-of-war world, now a globe — the app's core retention loop. */
-export function GlobeMap({ onOpenPhoto, onOpenCountry, drillDownCodes, recordAtRef }: GlobeMapProps) {
+export function GlobeMap({ onOpenPhoto, onOpenCountry, drillDownCodes, recordAtRef, onRenderUnavailable }: GlobeMapProps) {
   const t = useT();
   const lang = getLanguage();
   const [profile] = useProfile();
@@ -129,6 +131,9 @@ export function GlobeMap({ onOpenPhoto, onOpenCountry, drillDownCodes, recordAtR
   // HomeVrmStage's onErrorRef.
   const onTapRef = useRef<(hit: GlobeTapHit) => void>(() => {});
 
+  const onRenderUnavailableRef = useRef(onRenderUnavailable);
+  onRenderUnavailableRef.current = onRenderUnavailable;
+
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -138,6 +143,7 @@ export function GlobeMap({ onOpenPhoto, onOpenCountry, drillDownCodes, recordAtR
     } catch (err) {
       console.error("tc-travel: globe scene failed to start", err);
       setGlError(true);
+      onRenderUnavailableRef.current?.();
       return;
     }
     sceneRef.current = scene;

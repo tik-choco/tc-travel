@@ -4,11 +4,11 @@
 //     country taps come back here as onOpenPhoto/onOpenCountry, and we mount the
 //     album PhotoViewer and the sub-national drill-down (Japan's bespoke map, or
 //     the generic SubnationalMap — worldwide, via admin1Resolver.ts) in response.
-//   - No WebGL       → the original SVG WorldMap (self-contained: its own FAB,
-//     stat card, and Japan drill-down), so low-end / no-GL devices still work.
+//   - No WebGL, or the globe fails to start → the original SVG WorldMap
+//     (self-contained: its own FAB, stat card, and Japan drill-down), so low-end / no-GL devices still work.
 // The globe deliberately imports neither the viewer nor the drill-down (they
 // were built concurrently), so this thin layer is the single place they meet.
-import { useMemo, useRef, useState } from "preact/hooks";
+import { useCallback, useMemo, useRef, useState } from "preact/hooks";
 import { Sparkles } from "lucide-preact";
 import { useT } from "../../lib/i18n";
 import type { AlbumPhoto, Member } from "../../lib/types";
@@ -31,8 +31,11 @@ import "./map.css";
 
 export function MapScreen() {
   const t = useT();
-  // Probe once per mount — WebGL availability is a fixed property of the device.
-  const webgl = useMemo(() => supportsWebGL(), []);
+  // Probe once per mount. The probe can pass and the real renderer still fail
+  // (context budget, blocked GPU), so the globe reports that back here too.
+  const webglSupported = useMemo(() => supportsWebGL(), []);
+  const [globeUnavailable, setGlobeUnavailable] = useState(false);
+  const handleGlobeUnavailable = useCallback(() => setGlobeUnavailable(true), []);
   const albumPhotos = useAlbumPhotos();
   const members = useMembers();
   const [profile] = useProfile();
@@ -68,8 +71,8 @@ export function MapScreen() {
   }, [members, profile.id, profile.name, profile.color, profile.avatarEmoji]);
 
   // All hooks are above this guard so hook order stays stable across renders
-  // (webgl is invariant per mount, but keeping the return here is the safe form).
-  if (!webgl) return <WorldMap />;
+  // when a globe start failure flips this to the 2D map.
+  if (!webglSupported || globeUnavailable) return <WorldMap />;
 
   const handleOpenPhoto = (photo: AlbumPhoto) => {
     const idx = albumPhotos.findIndex((p) => p.id === photo.id && p.source === photo.source);
@@ -99,6 +102,7 @@ export function MapScreen() {
         onOpenCountry={handleOpenCountry}
         drillDownCodes={SUBNATIONAL_COUNTRY_CODES as string[]}
         recordAtRef={recordAtRef}
+        onRenderUnavailable={handleGlobeUnavailable}
       />
 
       {/* World brag card trigger — opposite corner from GlobeMap's own "New

@@ -162,8 +162,8 @@ export class GlobeScene {
     this.onTap = options.onTap ?? (() => {});
     this.palette = readGlobePalette();
 
-    // May throw on WebGL-less devices — GlobeMap catches and shows a message
-    // (the orchestrator additionally gates on supportsWebGL() upstream).
+    // May throw on WebGL-less devices — GlobeMap catches and MapScreen falls
+    // back to the 2D map (it also gates on supportsWebGL() upstream).
     this.renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
