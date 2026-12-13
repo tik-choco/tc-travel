@@ -46,12 +46,13 @@ function loadList<T>(key: string): T[] {
   }
 }
 
-function saveList<T>(key: string, list: T[]): void {
+/** Returns false if storage is full / unavailable (private mode). */
+function saveList<T>(key: string, list: T[]): boolean {
   try {
     localStorage.setItem(key, JSON.stringify(list));
+    return true;
   } catch {
-    // storage full / unavailable (private mode) — solo capture just doesn't
-    // persist; nothing else should break.
+    return false;
   }
 }
 
@@ -230,7 +231,8 @@ async function putBlob(id: string, bytes: Uint8Array): Promise<void> {
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).put(bytes, id);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("Failed to save photo bytes"));
+      // A full disk can abort the commit without firing onerror.
+      tx.onerror = tx.onabort = () => reject(tx.error ?? new Error("Failed to save photo bytes"));
     });
   } finally {
     db.close();
@@ -308,7 +310,7 @@ export function useLocalPhotos(): LocalPhoto[] {
 
 /** Persists a solo photo: bytes → IndexedDB, metadata → localStorage. Returns
  *  the new id. Bytes are written first so a metadata entry never dangles
- *  without an image. */
+ *  without an image. Rejects if either part couldn't be stored. */
 export async function addLocalPhoto(
   bytes: Uint8Array,
   meta: Omit<LocalPhoto, "id" | "at">,
@@ -316,7 +318,10 @@ export async function addLocalPhoto(
   const id = crypto.randomUUID();
   await putBlob(id, bytes);
   const photo: LocalPhoto = { id, at: Date.now(), ...meta };
-  saveList(PHOTOS_KEY, [...loadList<LocalPhoto>(PHOTOS_KEY), photo]);
+  if (!saveList(PHOTOS_KEY, [...loadList<LocalPhoto>(PHOTOS_KEY), photo])) {
+    void deleteBlob(id).catch(() => {});
+    throw new Error("Failed to save photo metadata");
+  }
   notify();
   return id;
 }

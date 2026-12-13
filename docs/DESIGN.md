@@ -111,7 +111,10 @@ src/
 - User can load a .vrm file (file input, stored in OPFS/IndexedDB for reuse); default fallback
   is a built-in simple mascot (procedural three.js placeholder) so the feature works with zero setup.
 - Gestures: one-finger drag = move model, two-finger pinch = scale, two-finger rotate = Y-rotate.
-- Capture: draw video frame + WebGL canvas onto an offscreen canvas → JPEG → album (photo.ts).
+- Capture: draw video frame + WebGL canvas onto an offscreen canvas → JPEG (photo.ts).
+  "Save to device" is offered as soon as the JPEG exists; the album save (location, storage, room)
+  runs separately and reports its own result (`ar/processShot.ts`). The album destination is read
+  at the shutter: if that room is no longer active, the photo is not recorded anywhere else.
 - No WebXR dependency (iOS Safari lacks it) — "AR" is camera-compositing, which works everywhere.
 
 ## mistlib integration (patterns confirmed from tc-note/tc-chat)
@@ -167,7 +170,7 @@ joinRoom(roomId: string): Promise<void>;                  // validates id, joins
 leaveRoom(): Promise<void>;
 useMembers(): Member[];                                    // members map + live awareness merge
 usePhotos(): Photo[];                                      // sorted newest first
-addPhoto(bytes: Uint8Array, meta: Omit<Photo, "id" | "cid" | "by" | "at">): Promise<void>;
+addPhoto(bytes: Uint8Array, meta: Omit<Photo, "id" | "cid" | "by" | "at">, room?: RoomRef): Promise<void>; // rejects with RoomChangedError if `room` is no longer active
 removePhoto(id: string): void;
 usePhotoUrl(photo: Photo | null): string | null;           // cid → ObjectURL (cached, retried)
 useDiary(): DiaryEntry[];

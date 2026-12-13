@@ -18,6 +18,7 @@ import {
   addDiaryEntry,
   addPhoto,
   addPin,
+  currentRoomRef,
   getRoomPhotoBytes,
   inRoom,
   photosSnapshot,
@@ -27,6 +28,7 @@ import {
   useDiary,
   usePhotos,
   usePhotoUrl,
+  type RoomRef,
 } from "./store";
 import {
   addLocalDiary,
@@ -259,11 +261,23 @@ export function useDiaryEntries(): SourcedDiaryEntry[] {
 
 // --- capture routing: room Y.Doc when in a party, local store when solo -------
 
+export type PhotoDestination = { kind: "local" } | { kind: "room"; room: RoomRef };
+
+/** Where a photo taken right now belongs. Callers that do slow work between the
+ *  shutter and the save must read this at the shutter and pass it along. */
+export function currentPhotoDestination(): PhotoDestination {
+  const room = currentRoomRef();
+  return room ? { kind: "room", room } : { kind: "local" };
+}
+
+/** Records a photo in `destination` and nowhere else: rejects with
+ *  RoomChangedError if that room is no longer the active one. */
 export function addPhotoAuto(
   bytes: Uint8Array,
   meta: Omit<Photo, "id" | "cid" | "by" | "at">,
+  destination: PhotoDestination = currentPhotoDestination(),
 ): Promise<unknown> {
-  return inRoom() ? addPhoto(bytes, meta) : addLocalPhoto(bytes, meta);
+  return destination.kind === "room" ? addPhoto(bytes, meta, destination.room) : addLocalPhoto(bytes, meta);
 }
 
 export function addPinAuto(p: Omit<EncounterPin, "id" | "by" | "at">): void {

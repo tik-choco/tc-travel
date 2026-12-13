@@ -261,11 +261,37 @@
   text-overflow: ellipsis;
 }
 
-.ar-save-pill {
+/* Latest photo: album status above the save-to-device button. Sits above the
+   rotate/zoom controls, the filter row and the toast so it covers none of them. */
+.ar-shot-result {
   position: absolute;
-  bottom: calc(max(env(safe-area-inset-bottom), 16px) + 112px);
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: calc(max(env(safe-area-inset-bottom), 16px) + 196px);
+  left: 1rem;
+  right: 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.ar-album-status {
+  max-width: 22rem;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 0.82rem;
+  text-align: center;
+}
+
+.ar-album-status:empty {
+  display: none;
+}
+
+.ar-save-pill {
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -279,7 +305,6 @@
   box-shadow: var(--shadow-1);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
-  z-index: 4;
 }
 
 /* Shown when the camera is unavailable: the AR stage stays fully usable

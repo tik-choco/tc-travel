@@ -426,11 +426,36 @@ export function photosSnapshot(): Photo[] {
   return active.session.doc.getArray<Photo>("photos").toArray();
 }
 
-export async function addPhoto(bytes: Uint8Array, meta: Omit<Photo, "id" | "cid" | "by" | "at">): Promise<void> {
-  if (!active) throw new Error("Not in a room");
+/** Identifies one visit to one room. Only ever compared by identity. */
+export type RoomRef = Readonly<{ roomId: string }>;
+
+/** The room session that is active right now, to hand back to addPhoto later. */
+export function currentRoomRef(): RoomRef | null {
+  return active;
+}
+
+/** The room a photo was meant for is no longer the active one, so nothing was recorded. */
+export class RoomChangedError extends Error {
+  constructor() {
+    super("The room this photo was meant for is no longer active");
+    this.name = "RoomChangedError";
+  }
+}
+
+/** Shares a photo into `room` (default: the active room). Rejects with
+ *  RoomChangedError, sharing nothing, if the user left or switched rooms. */
+export async function addPhoto(
+  bytes: Uint8Array,
+  meta: Omit<Photo, "id" | "cid" | "by" | "at">,
+  room: RoomRef | null = active,
+): Promise<void> {
+  if (!room) throw new Error("Not in a room");
+  if (active !== room) throw new RoomChangedError();
   const profile = getProfile();
   await ensureMistNode();
   const cid = await storage_add(`photo-${crypto.randomUUID()}.jpg`, bytes);
+  // `active` may have changed during the upload (see setMemberAvatarBytes).
+  if (active !== room) throw new RoomChangedError();
   const photo: Photo = { id: crypto.randomUUID(), cid, by: profile.id, at: Date.now(), ...meta };
   const session = active.session;
   session.transact(() => {

@@ -30,7 +30,7 @@ import {
   onCompanionPose,
   useMemberVrmCids,
 } from "../../lib/store";
-import { addPhotoAuto } from "../../lib/memories";
+import { addPhotoAuto, currentPhotoDestination } from "../../lib/memories";
 import { useUnlocks, availableLensFilters, LENS_FILTERS } from "../../lib/unlocks";
 import { useProfile } from "../../lib/personal";
 import { compressImage } from "../../lib/photo";
@@ -42,6 +42,7 @@ import { createPlaceholderCompanion } from "./placeholderCompanion";
 import { createVrmCompanion, loadVrmFromBytes } from "./vrmLoader";
 import { attachGestures, rotateStep, zoomStep, type GestureHandle } from "./gestures";
 import { loadVrmBytes } from "./vrmStorage";
+import { processShot, type AlbumResult } from "./processShot";
 import { createRemoteCompanions, type RemoteCompanionsManager } from "./remoteCompanions";
 
 const ROTATE_STEP = Math.PI / 12;
@@ -53,6 +54,14 @@ const POSE_SEND_INTERVAL_MS = 100;
 const INITIAL_SLOT_SPACING = 0.9;
 
 type FacingMode = "environment" | "user";
+
+/** The latest photo: its device copy and, separately, how the album save went. */
+interface Shot {
+  id: number;
+  url: string;
+  album: "saving" | AlbumResult;
+  savedToDevice: boolean;
+}
 
 interface Props {
   /** Dismiss the overlay, returning to the Avatar hub. */
@@ -119,7 +128,12 @@ export function ARCameraScreen({ onClose }: Props) {
   const [flash, setFlash] = useState(false);
   const [showHint, setShowHint] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
-  const [lastShot, setLastShot] = useState<{ url: string } | null>(null);
+  const [lastShot, setLastShot] = useState<Shot | null>(null);
+  const lastShotUrl = lastShot?.url;
+  const shotCountRef = useRef(0);
+  // The next shot replaces this one, so wait until it is safe somewhere. Saving
+  // it to the device unblocks the shutter even if the album save never finishes.
+  const shutterBlocked = capturing || (lastShot?.album === "saving" && !lastShot.savedToDevice);
 
   const showToast = useCallback((message: string, durationMs = TOAST_DEFAULT_MS) => {
     setToast(message);
@@ -143,9 +157,9 @@ export function ARCameraScreen({ onClose }: Props) {
   // Revoke the previous save-to-device object URL whenever it's replaced or on unmount.
   useEffect(() => {
     return () => {
-      if (lastShot) URL.revokeObjectURL(lastShot.url);
+      if (lastShotUrl) URL.revokeObjectURL(lastShotUrl);
     };
-  }, [lastShot]);
+  }, [lastShotUrl]);
 
   // Acquire the camera stream on mount; re-runs on facing-mode flip or manual retry.
   useEffect(() => {
@@ -357,11 +371,15 @@ export function ARCameraScreen({ onClose }: Props) {
   async function handleCapture(): Promise<void> {
     const video = videoRef.current;
     const arScene = arSceneRef.current;
-    if (!arScene || capturing) return;
+    if (!arScene || shutterBlocked) return;
     // No camera is not a blocker: fall back to a virtual-stage shot (dark
     // backdrop + the 3D overlay) so the feature stays usable when camera
     // permission is denied or no camera exists.
     const frameVideo = video && video.videoWidth > 0 && video.videoHeight > 0 ? video : null;
+
+    // Read at the shutter: the user may join, leave or switch rooms before the save.
+    const destination = currentPhotoDestination();
+    const id = ++shotCountRef.current;
 
     setCapturing(true);
     setFlash(true);
@@ -432,22 +450,25 @@ export function ARCameraScreen({ onClose }: Props) {
         draw(ctx);
       }
 
-      const { bytes, width, height } = await compressImage(canvas);
-      const geo = await resolveGeo();
-
-      // Persist unconditionally: addPhotoAuto routes to the room's Y.Doc when in
-      // a party, else to the local solo store — so a solo AR selfie with your
-      // VRM companion is saved and shows up in the album and on the map, not
-      // just as a throwaway preview.
-      await addPhotoAuto(bytes, { caption: "", geo, width, height, arShot: true });
-      showToast(t("ar.toastRecorded"));
-
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92));
-      if (blob) setLastShot({ url: URL.createObjectURL(blob) });
+      // The album save runs in a party or solo, so a solo AR selfie shows up in
+      // the album and on the map too, not just as a throwaway preview.
+      const album = await processShot({
+        encodeForDevice: () => new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.92)),
+        onDeviceReady: (blob) => {
+          setLastShot({ id, url: URL.createObjectURL(blob), album: "saving", savedToDevice: false });
+          setCapturing(false);
+        },
+        encodeForAlbum: () => compressImage(canvas),
+        locate: resolveGeo,
+        saveToAlbum: ({ bytes, width, height }, geo) =>
+          addPhotoAuto(bytes, { caption: "", geo, width, height, arShot: true }, destination),
+      });
+      setLastShot((shot) => (shot?.id === id ? { ...shot, album } : shot));
+      if (album === "saved" && shotCountRef.current === id) showToast(t("ar.toastRecorded"));
     } catch (err) {
       console.error(err);
-    } finally {
       setCapturing(false);
+      showToast(t("ar.toastCaptureFailed"));
     }
   }
 
@@ -459,6 +480,7 @@ export function ARCameraScreen({ onClose }: Props) {
     document.body.appendChild(a);
     a.click();
     a.remove();
+    setLastShot((shot) => (shot?.id === lastShot.id ? { ...shot, savedToDevice: true } : shot));
     showToast(t("ar.toastSaved"));
   }
 
@@ -486,10 +508,15 @@ export function ARCameraScreen({ onClose }: Props) {
       {toast && <div class="ar-toast">{toast}</div>}
 
       {lastShot && (
-        <button type="button" class="ar-save-pill" onClick={handleSaveToDevice}>
-          <Download size={16} />
-          {t("ar.saveToDevice")}
-        </button>
+        <div class="ar-shot-result">
+          <span class="ar-album-status" role="status">
+            {lastShot.album !== "saved" && t(`ar.album.${lastShot.album}`)}
+          </span>
+          <button type="button" class="ar-save-pill" onClick={handleSaveToDevice}>
+            <Download size={16} />
+            {t("ar.saveToDevice")}
+          </button>
+        </div>
       )}
 
       {lensFilters.length > 1 && (
@@ -525,7 +552,7 @@ export function ARCameraScreen({ onClose }: Props) {
           </button>
         </div>
         <div class="ar-action-row">
-          <button type="button" class="ar-shutter" onClick={handleCapture} disabled={capturing} aria-label={t("ar.capture")}>
+          <button type="button" class="ar-shutter" onClick={handleCapture} disabled={shutterBlocked} aria-label={t("ar.capture")}>
             <CameraIcon size={28} />
           </button>
         </div>
