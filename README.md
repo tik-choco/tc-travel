@@ -28,7 +28,7 @@ Requirements: Node.js. The engine (`@tik-choco/mistlib`) and wrapper
 
 ```bash
 npm run build   # tsc -b && vite build
-npm test        # vitest (pure-function tests: gamification / geo / qr)
+npm test        # vitest (pure functions, plus an App render test without WebGL)
 ```
 
 ## Architecture
