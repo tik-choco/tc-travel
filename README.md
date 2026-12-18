@@ -28,7 +28,7 @@ Requirements: Node.js. The engine (`@tik-choco/mistlib`) and wrapper
 
 ```bash
 npm run build   # tsc -b && vite build
-npm test        # vitest (pure functions, plus an App render test without WebGL)
+npm test        # vitest (pure functions, plus render tests: App without WebGL, solo journal persistence)
 ```
 
 ## Architecture

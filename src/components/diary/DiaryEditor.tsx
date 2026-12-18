@@ -1,4 +1,4 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { Check, LoaderCircle, X } from "lucide-preact";
 import { addDiaryAuto, updateDiaryAuto, type SourcedDiaryEntry } from "../../lib/memories";
 import { lookupCountry, countryName } from "../../lib/geo";
@@ -41,6 +41,34 @@ export function DiaryEditor({ entry, onClose }: DiaryEditorProps) {
   const [saving, setSaving] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
   const [locationFailed, setLocationFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+
+  // The draft exists only in this component until the save lands.
+  const draftAtRisk = saving || saveFailed;
+  useEffect(() => {
+    if (!draftAtRisk) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draftAtRisk]);
+
+  const save = async () => {
+    if (entry) {
+      await updateDiaryAuto(entry, { title: title.trim(), text: text.trim(), mood });
+      return;
+    }
+    let geo: GeoPoint | null = null;
+    if (attachLocation) {
+      const pos = await getGeoOnce();
+      if (pos) {
+        const countryCode = await lookupCountry(pos.coords.latitude, pos.coords.longitude);
+        geo = { lat: pos.coords.latitude, lng: pos.coords.longitude, countryCode };
+      } else {
+        setLocationFailed(true);
+      }
+    }
+    await addDiaryAuto({ title: title.trim(), text: text.trim(), mood, geo });
+  };
 
   const handleSave = async () => {
     if (!title.trim() || !text.trim()) {
@@ -48,20 +76,14 @@ export function DiaryEditor({ entry, onClose }: DiaryEditorProps) {
       return;
     }
     setSaving(true);
-    if (entry) {
-      updateDiaryAuto(entry, { title: title.trim(), text: text.trim(), mood });
-    } else {
-      let geo: GeoPoint | null = null;
-      if (attachLocation) {
-        const pos = await getGeoOnce();
-        if (pos) {
-          const countryCode = await lookupCountry(pos.coords.latitude, pos.coords.longitude);
-          geo = { lat: pos.coords.latitude, lng: pos.coords.longitude, countryCode };
-        } else {
-          setLocationFailed(true);
-        }
-      }
-      addDiaryAuto({ title: title.trim(), text: text.trim(), mood, geo });
+    setSaveFailed(false);
+    try {
+      await save();
+    } catch (error) {
+      console.warn("tc-travel: failed to save diary entry", error);
+      setSaveFailed(true);
+      setSaving(false);
+      return;
     }
     setSaving(false);
     onClose();
@@ -88,6 +110,7 @@ export function DiaryEditor({ entry, onClose }: DiaryEditorProps) {
           placeholder={t("diary.titlePlaceholder")}
           aria-label={t("diary.titlePlaceholder")}
           value={title}
+          disabled={saving}
           onInput={(e) => setTitle((e.target as HTMLInputElement).value)}
         />
 
@@ -96,6 +119,7 @@ export function DiaryEditor({ entry, onClose }: DiaryEditorProps) {
           placeholder={t("diary.textPlaceholder")}
           aria-label={t("diary.textPlaceholder")}
           value={text}
+          disabled={saving}
           onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
         />
 
@@ -140,6 +164,11 @@ export function DiaryEditor({ entry, onClose }: DiaryEditorProps) {
         </div>
 
         {showValidation && <p class="diary-validation">{t("diary.validationRequired")}</p>}
+        {saveFailed && (
+          <p class="diary-validation" role="alert">
+            {t("diary.saveFailed")}
+          </p>
+        )}
 
         <div class="diary-editor-actions">
           <button type="button" class="btn btn-outlined" onClick={onClose} disabled={saving}>

@@ -1,3 +1,4 @@
+import { useState } from "preact/hooks";
 import { MapPin, Pencil, Trash2, X } from "lucide-preact";
 import { Avatar } from "../common/Avatar";
 import { countryName } from "../../lib/geo";
@@ -12,7 +13,8 @@ interface DiaryReaderProps {
   isOwn: boolean;
   onClose: () => void;
   onEdit: () => void;
-  onDelete: () => void;
+  /** Rejects if the entry could not be deleted. */
+  onDelete: () => Promise<void>;
 }
 
 /** Full journal entry as a bottom sheet: mood chip, clean typography, icon actions. */
@@ -21,8 +23,20 @@ export function DiaryReader({ entry, author, isOwn, onClose, onEdit, onDelete }:
   const dateLabel = new Intl.DateTimeFormat(getLanguage(), { dateStyle: "long" }).format(new Date(entry.at));
   const locationLabel = entry.geo?.countryCode ? countryName(entry.geo.countryCode, getLanguage()) : null;
 
-  const handleDelete = () => {
-    if (window.confirm(t("diary.confirmDelete"))) onDelete();
+  const [deleting, setDeleting] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
+
+  const handleDelete = async () => {
+    if (!window.confirm(t("diary.confirmDelete"))) return;
+    setDeleting(true);
+    setDeleteFailed(false);
+    try {
+      await onDelete();
+    } catch (error) {
+      console.warn("tc-travel: failed to delete diary entry", error);
+      setDeleteFailed(true);
+      setDeleting(false);
+    }
   };
 
   return (
@@ -65,12 +79,24 @@ export function DiaryReader({ entry, author, isOwn, onClose, onEdit, onDelete }:
 
         <p class="diary-reader-text">{entry.text}</p>
 
+        {deleteFailed && (
+          <p class="diary-validation" role="alert">
+            {t("diary.deleteFailed")}
+          </p>
+        )}
+
         {isOwn && (
           <div class="diary-reader-actions">
-            <button type="button" class="btn btn-icon" onClick={onEdit} aria-label={t("diary.edit")}>
+            <button type="button" class="btn btn-icon" onClick={onEdit} disabled={deleting} aria-label={t("diary.edit")}>
               <Pencil size={18} />
             </button>
-            <button type="button" class="btn btn-icon btn-danger" onClick={handleDelete} aria-label={t("diary.delete")}>
+            <button
+              type="button"
+              class="btn btn-icon btn-danger"
+              onClick={() => void handleDelete()}
+              disabled={deleting}
+              aria-label={t("diary.delete")}
+            >
               <Trash2 size={18} />
             </button>
           </div>

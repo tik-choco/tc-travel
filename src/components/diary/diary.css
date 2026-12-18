@@ -20,6 +20,18 @@
   gap: 0.85rem;
 }
 
+.diary-load-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.6rem;
+  color: var(--error);
+}
+
+.diary-load-failed p {
+  margin: 0;
+}
+
 .diary-list {
   list-style: none;
   margin: 0;

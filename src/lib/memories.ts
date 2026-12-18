@@ -285,21 +285,24 @@ export function addPinAuto(p: Omit<EncounterPin, "id" | "by" | "at">): void {
   else addLocalPin(p);
 }
 
-export function addDiaryAuto(e: Omit<DiaryEntry, "id" | "by" | "at">): void {
+// Solo diary changes reject when they couldn't be stored, so the UI can keep the
+// draft and say so. Room entries resolve as soon as they're in the Y.Doc.
+
+export async function addDiaryAuto(e: Omit<DiaryEntry, "id" | "by" | "at">): Promise<void> {
   if (inRoom()) addDiaryEntry(e);
-  else addLocalDiary(e);
+  else await addLocalDiary(e);
 }
 
-export function updateDiaryAuto(
+export async function updateDiaryAuto(
   entry: SourcedDiaryEntry,
   patch: Partial<Pick<DiaryEntry, "title" | "text" | "mood">>,
-): void {
-  if (entry.source === "local") updateLocalDiary(entry.id, patch);
+): Promise<void> {
+  if (entry.source === "local") await updateLocalDiary(entry.id, patch);
   else updateDiaryEntry(entry.id, patch);
 }
 
-export function removeDiaryAuto(entry: SourcedDiaryEntry): void {
-  if (entry.source === "local") removeLocalDiary(entry.id);
+export async function removeDiaryAuto(entry: SourcedDiaryEntry): Promise<void> {
+  if (entry.source === "local") await removeLocalDiary(entry.id);
   else removeDiaryEntry(entry.id);
 }
 
@@ -352,7 +355,8 @@ export async function shareSoloMemoriesToRoom(opts: { clearAfter?: boolean } = {
   if (opts.clearAfter) {
     for (const ph of snap.photos) removeLocalPhoto(ph.id);
     for (const p of snap.pins) removeLocalPin(p.id);
-    for (const d of snap.diary) removeLocalDiary(d.id);
+    // Already shared, so a failed cleanup just leaves the solo copy behind.
+    for (const d of snap.diary) await removeLocalDiary(d.id).catch(() => {});
   }
   return result;
 }

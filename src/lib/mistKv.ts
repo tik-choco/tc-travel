@@ -17,15 +17,6 @@ function pointerKey(key: string): string {
   return `${key}:cid`;
 }
 
-/** Reads the small localStorage pointer, if any. Never throws. */
-function readPointer(key: string): string | null {
-  try {
-    return localStorage.getItem(pointerKey(key));
-  } catch {
-    return null;
-  }
-}
-
 /** Stores `value` (JSON-serialized) into mistlib storage and updates the
  *  localStorage pointer to its cid. Throws on failure — callers decide how to
  *  handle a failed persist (typically: keep the in-memory copy, warn, retry
@@ -43,17 +34,19 @@ export async function mistKvSet(key: string, value: unknown, strict = false): Pr
   }
 }
 
-/** Resolves the current value for `key`, or null if there's no pointer yet or
- *  the fetch/parse fails (treated the same as "nothing stored"). */
-export async function mistKvGet<T>(key: string): Promise<T | null> {
-  const cid = readPointer(key);
-  if (!cid) return null;
+/** Resolves the current value for `key`, or null if there's no pointer yet.
+ *  A failed read also resolves to null unless `strict`, which throws instead so
+ *  the caller can't mistake unreadable data for "nothing stored" and overwrite it. */
+export async function mistKvGet<T>(key: string, strict = false): Promise<T | null> {
   try {
+    const cid = localStorage.getItem(pointerKey(key));
+    if (!cid) return null;
     await ensureMistNode();
     const raw = await storage_get(cid);
     const text = new TextDecoder().decode(new Uint8Array(raw));
     return JSON.parse(text) as T;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return null;
   }
 }

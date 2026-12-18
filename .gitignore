@@ -26,6 +26,7 @@ dist-ssr
 
 /docs/*
 !/docs/backup-restore.md
+!/docs/solo-diary-persistence.md
 
 # Editor directories and files
 .vscode/*

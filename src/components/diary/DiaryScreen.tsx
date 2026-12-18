@@ -3,6 +3,7 @@ import { PenLine, ScrollText } from "lucide-preact";
 import { useMembers } from "../../lib/store";
 import { useProfile } from "../../lib/personal";
 import { useDiaryEntries, removeDiaryAuto, type SourcedDiaryEntry } from "../../lib/memories";
+import { retryLoadLocalDiary, useLocalDiaryStatus } from "../../lib/local/localMemories";
 import { getLanguage, useT } from "../../lib/i18n";
 import type { Member } from "../../lib/types";
 import { Avatar } from "../common/Avatar";
@@ -26,6 +27,7 @@ export function DiaryScreen() {
   // correctly (see removeDiaryAuto / DiaryEditor). No session gate — the journal
   // is always writable now.
   const diary = useDiaryEntries();
+  const soloStatus = useLocalDiaryStatus();
   const members = useMembers();
   const [profile] = useProfile();
   const [reading, setReading] = useState<SourcedDiaryEntry | null>(null);
@@ -52,17 +54,30 @@ export function DiaryScreen() {
     <div class="screen diary-screen">
       <h1 class="title-ornate">{t("diary.title")}</h1>
 
-      {sorted.length === 0 ? (
-        <div class="empty-state">
-          <div class="empty-state-icon">
-            <ScrollText size={28} />
-          </div>
-          <p class="empty-state-title">{t("diary.emptyTitle")}</p>
-          <p class="empty-state-hint">{t("diary.emptyState")}</p>
-          <button type="button" class="btn btn-primary" onClick={() => setEditing("new")}>
-            <PenLine size={18} /> {t("diary.newEntry")}
+      {soloStatus === "error" && (
+        <div class="diary-load-failed" role="alert">
+          <p>{t("diary.loadFailed")}</p>
+          <button type="button" class="btn btn-outlined" onClick={retryLoadLocalDiary}>
+            {t("diary.retryLoad")}
           </button>
         </div>
+      )}
+      {soloStatus === "loading" && <p role="status">{t("diary.loading")}</p>}
+
+      {sorted.length === 0 ? (
+        // Only a diary that actually loaded can be called empty.
+        soloStatus === "ready" && (
+          <div class="empty-state">
+            <div class="empty-state-icon">
+              <ScrollText size={28} />
+            </div>
+            <p class="empty-state-title">{t("diary.emptyTitle")}</p>
+            <p class="empty-state-hint">{t("diary.emptyState")}</p>
+            <button type="button" class="btn btn-primary" onClick={() => setEditing("new")}>
+              <PenLine size={18} /> {t("diary.newEntry")}
+            </button>
+          </div>
+        )
       ) : (
         <ul class="diary-list">
           {sorted.map((entry) => {
@@ -112,8 +127,8 @@ export function DiaryScreen() {
             setEditing(reading);
             setReading(null);
           }}
-          onDelete={() => {
-            removeDiaryAuto(reading);
+          onDelete={async () => {
+            await removeDiaryAuto(reading);
             setReading(null);
           }}
         />

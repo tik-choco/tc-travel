@@ -91,10 +91,18 @@ function useLocalVersion(): void {
 // one is still there) the first time anything reads or writes it. Mutations
 // are serialized through a chain (so two rapid adds can't race and drop one)
 // and the mist-storage write is trailing-debounced.
+//
+// The diary doesn't use that optimistic path: its entries are written through
+// commit(), which shows a change only once it is stored and rejects otherwise,
+// and it loads strictly, so an unreadable diary is an error, never an empty one.
 const KV_PERSIST_DELAY_MS = 800;
 
-function createKvList<T extends { id: string }>(key: string) {
+/** "error" only ever happens to a strict list; see createKvList. */
+export type LoadStatus = "loading" | "ready" | "error";
+
+function createKvList<T extends { id: string }>(key: string, strict = false) {
   let cache: T[] | null = null;
+  let loadFailed = false;
   let loadPromise: Promise<void> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
   let chain: Promise<void> = Promise.resolve();
@@ -102,9 +110,11 @@ function createKvList<T extends { id: string }>(key: string) {
   function ensureLoaded(): Promise<void> {
     if (cache) return Promise.resolve();
     if (!loadPromise) {
+      loadFailed = false;
       loadPromise = (async () => {
-        const fromKv = await mistKvGet<T[]>(key);
+        const fromKv = await mistKvGet<T[]>(key, strict);
         if (fromKv) {
+          if (strict && !Array.isArray(fromKv)) throw new Error(`Invalid saved list "${key}"`);
           cache = fromKv;
           return;
         }
@@ -112,7 +122,8 @@ function createKvList<T extends { id: string }>(key: string) {
         try {
           const raw = localStorage.getItem(key);
           if (raw) legacy = JSON.parse(raw) as T[];
-        } catch {
+        } catch (error) {
+          if (strict) throw error;
           legacy = null;
         }
         cache = legacy ?? [];
@@ -127,11 +138,47 @@ function createKvList<T extends { id: string }>(key: string) {
             console.warn(`tc-travel: migration of "${key}" to mist storage failed; keeping legacy localStorage copy`, error);
           }
         }
-      })().finally(() => {
-        loadPromise = null;
-      });
+      })()
+        .catch((error) => {
+          loadFailed = true;
+          console.warn(`tc-travel: failed to load "${key}"`, error);
+          throw error;
+        })
+        .finally(() => {
+          loadPromise = null;
+          notify();
+        });
     }
     return loadPromise;
+  }
+
+  /** Load for display only: a failure is reported through status(). */
+  function hydrate(): void {
+    void ensureLoaded().catch(() => {});
+  }
+
+  /** Queues a read-modify-write that resolves only once the result is stored.
+   *  On failure it rejects and both the cache and the stored copy keep their
+   *  previous value, so the caller can retry. */
+  function commit(fn: (list: T[]) => T[]): Promise<void> {
+    const result = chain.then(async () => {
+      await ensureLoaded();
+      const current = cache ?? [];
+      const next = fn(current);
+      if (next === current) return;
+      await mistKvSet(key, next, true);
+      if (persistTimer !== null) clearTimeout(persistTimer);
+      persistTimer = null;
+      cache = next;
+      notify();
+      try {
+        localStorage.removeItem(key); // a legacy copy whose migration failed is now superseded
+      } catch {
+        // harmless: the pointer takes precedence
+      }
+    });
+    chain = result.catch(() => {});
+    return result;
   }
 
   function schedulePersist(): void {
@@ -153,7 +200,7 @@ function createKvList<T extends { id: string }>(key: string) {
      *  an accurate result on the very first synchronous call, matching this
      *  module's pre-migration synchronous-localStorage contract. */
     get(): T[] {
-      if (!cache && !loadPromise) void ensureLoaded().then(notify);
+      if (!cache && !loadPromise && !loadFailed) hydrate();
       if (cache) return cache;
       try {
         const raw = localStorage.getItem(key);
@@ -163,6 +210,14 @@ function createKvList<T extends { id: string }>(key: string) {
       }
       return [];
     },
+    status(): LoadStatus {
+      return cache ? "ready" : loadFailed ? "error" : "loading";
+    },
+    retryLoad(): void {
+      hydrate();
+      notify();
+    },
+    commit,
     /** Queues a read-modify-write; `fn` receives the current list (post
      *  hydration) and returns the next one. Notifies listeners once applied. */
     mutate(fn: (list: T[]) => T[]): void {
@@ -185,25 +240,13 @@ function createKvList<T extends { id: string }>(key: string) {
     },
     restore(incoming: T[]): Promise<void> {
       if (!incoming.length) return Promise.resolve();
-      const result = chain.then(async () => {
-        await ensureLoaded();
-        const current = cache ?? [];
-        const next = appendNewById(current, incoming, (entry) => entry.id);
-        if (next === current) return;
-        await mistKvSet(key, next, true);
-        if (persistTimer !== null) clearTimeout(persistTimer);
-        persistTimer = null;
-        cache = next;
-        notify();
-      });
-      chain = result.catch(() => {});
-      return result;
+      return commit((current) => appendNewById(current, incoming, (entry) => entry.id));
     },
   };
 }
 
 const pinsList = createKvList<EncounterPin>(PINS_KEY);
-const diaryList = createKvList<DiaryEntry>(DIARY_KEY);
+const diaryList = createKvList<DiaryEntry>(DIARY_KEY, true);
 
 // --- IndexedDB blob store for photo bytes ------------------------------------
 // Separate DB from the VRM store (vrmStorage.ts) so the two never collide.
@@ -366,21 +409,34 @@ export function useLocalDiary(): DiaryEntry[] {
     .sort((a, b) => b.at - a.at);
 }
 
-export function addLocalDiary(e: Omit<DiaryEntry, "id" | "by" | "at">): DiaryEntry {
+export function useLocalDiaryStatus(): LoadStatus {
+  useLocalVersion();
+  return diaryList.status();
+}
+
+export function retryLoadLocalDiary(): void {
+  diaryList.retryLoad();
+}
+
+// These three resolve once the change is stored and reject if it isn't.
+
+export async function addLocalDiary(e: Omit<DiaryEntry, "id" | "by" | "at">): Promise<void> {
   const entry: DiaryEntry = { id: crypto.randomUUID(), by: getProfile().id, at: Date.now(), ...e };
-  diaryList.mutate((list) => [...list, entry]);
-  return entry;
+  await diaryList.commit((list) => [...list, entry]);
 }
 
 export function updateLocalDiary(
   id: string,
   patch: Partial<Pick<DiaryEntry, "title" | "text" | "mood">>,
-): void {
-  diaryList.mutate((list) => list.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+): Promise<void> {
+  return diaryList.commit((list) => {
+    if (!list.some((d) => d.id === id)) throw new Error("Diary entry no longer exists");
+    return list.map((d) => (d.id === id ? { ...d, ...patch } : d));
+  });
 }
 
-export function removeLocalDiary(id: string): void {
-  diaryList.mutate((list) => list.filter((d) => d.id !== id));
+export function removeLocalDiary(id: string): Promise<void> {
+  return diaryList.commit((list) => list.filter((d) => d.id !== id));
 }
 
 // --- non-hook snapshot (for one-shot reads outside components) ---------------
