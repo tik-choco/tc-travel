@@ -109,10 +109,20 @@ function combine(current: unknown, other: unknown): unknown {
 
 // --- moving values written by earlier versions ------------------------------------
 
-async function deleteRetired(key: string, cid = localStorage.getItem(retiredKey(key))): Promise<void> {
+async function deleteRetired(key: string, cid = localStorage.getItem(retiredKey(key)), verified?: Lists): Promise<void> {
   if (!cid) return;
   try {
-    if (localStorage.getItem(pointerKey(key)) !== cid) await deleteLocalFiles([cid]);
+    const stillRetired = () => localStorage.getItem(pointerKey(key)) !== cid;
+    if (verified && stillRetired()) {
+      // The initial move just read this exact value back from private storage.
+      await deleteLocalFiles([cid], async () => {
+        const archive = await readArchive(key);
+        (archive.interrupted ??= {})[cid] = verified;
+        await saveArchive(key, archive);
+      });
+    } else if (stillRetired() && (await findLocalFiles(key)).includes(cid)) {
+      await preserveAndDelete(key, [cid], stillRetired);
+    }
     localStorage.removeItem(retiredKey(key));
   } catch (error) {
     console.warn(`tc-travel: failed to delete the old copy of "${key}"; retrying on the next start`, error);
@@ -127,10 +137,11 @@ async function verifyStored(key: string, expected: Uint8Array): Promise<void> {
 }
 
 /** Drops the old copy at `cid`. Throws while that copy still counts as current. */
-async function retire(key: string, cid: string, expected: Uint8Array): Promise<void> {
+async function retire(key: string, cid: string, expected: Uint8Array, verified?: Lists): Promise<void> {
   await verifyStored(key, expected);
   if (localStorage.getItem(pointerKey(key)) !== cid) return;
   await deleteRetired(key);
+  if (localStorage.getItem(pointerKey(key)) !== cid) return;
   try {
     localStorage.setItem(retiredKey(key), cid);
   } catch {
@@ -138,7 +149,7 @@ async function retire(key: string, cid: string, expected: Uint8Array): Promise<v
   }
   localStorage.removeItem(pointerKey(key));
   localStorage.removeItem(cleanedKey(key)); // whoever wrote this copy left older ones as well
-  await deleteRetired(key, cid);
+  await deleteRetired(key, cid, verified);
 }
 
 async function load(key: string, strict: boolean): Promise<unknown> {
@@ -149,11 +160,12 @@ async function load(key: string, strict: boolean): Promise<unknown> {
     await deleteRetired(key);
     return value;
   }
+  let original: unknown;
   try {
-    const bytes = await readLocalFile(cid);
+    const bytes = await readLocalFile(cid, key);
     if (!bytes) throw new Error(`Saved "${key}" is not on this device`);
-    const old = parse(bytes);
-    if (old !== null) value = value === null ? old : combine(old, value);
+    original = parse(bytes);
+    if (original !== null) value = value === null ? original : combine(original, value);
   } catch (error) {
     if (strict) throw error;
     // The pointer stays, so the next start tries again.
@@ -164,7 +176,7 @@ async function load(key: string, strict: boolean): Promise<unknown> {
   try {
     const bytes = encode(value);
     await writeBytes(key, bytes);
-    await retire(key, cid, bytes);
+    await retire(key, cid, bytes, value === original ? listsOf(original) : undefined);
   } catch (error) {
     console.warn(`tc-travel: failed to move "${key}"; retrying on the next save or start`, error);
   }
@@ -178,22 +190,27 @@ function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
 
 // --- versions before the moved one ---------------------------------------------------
 
+type Lists = [string, unknown[]][];
+
 /** The entries that only older versions had, oldest first, by field of the value
  *  ("list" when the value is itself a list). An entry whose content changed is
  *  there once per content. */
 interface Archive {
   entries: Record<string, unknown[]>;
-  /** Files whose entries are all in here or in the current value. */
+  /** Historical only: the current value may have changed since that check. */
   cids: string[];
+  /** A deletion can fail after removing some chunks. Keep the complete lists
+   *  for that CID so the next attempt can still compare them with current. */
+  interrupted?: Record<string, Lists>;
 }
 
 /** The lists in a value; undefined when it holds anything else. */
-function listsOf(value: unknown): [string, unknown[]][] | undefined {
+function listsOf(value: unknown): Lists | undefined {
   if (value === null) return [];
   if (Array.isArray(value)) return [["list", value]];
   if (typeof value !== "object") return undefined;
   const fields = Object.entries(value);
-  return fields.every(([, list]) => Array.isArray(list)) ? (fields as [string, unknown[]][]) : undefined;
+  return fields.every(([, list]) => Array.isArray(list)) ? (fields as Lists) : undefined;
 }
 
 async function archiveAndDelete(key: string): Promise<void> {
@@ -201,47 +218,71 @@ async function archiveAndDelete(key: string): Promise<void> {
   if (localStorage.getItem(cleanedKey(key)) || moving()) return;
 
   const versions = await findLocalFiles(key);
-  if (versions.length) {
-    const saved = await readBytes(archiveKey(key));
-    const archive = (saved ? parse(saved) : { entries: {}, cids: [] }) as Archive;
-    const current = await readBytes(key);
-    const known = new Set<string>();
-    const identity = (field: string, entry: unknown) => `${field}:${JSON.stringify(entry)}`;
-    for (const [field, list] of [...(listsOf(current ? parse(current) : null) ?? []), ...Object.entries(archive.entries)]) {
-      for (const entry of list) known.add(identity(field, entry));
-    }
+  if (versions.length) await preserveAndDelete(key, versions, () => !moving());
+  if (!moving()) localStorage.setItem(cleanedKey(key), "1");
+}
 
-    for (const cid of versions) {
-      if (archive.cids.includes(cid)) continue; // an earlier run may have deleted parts of it
-      const bytes = await readLocalFile(cid);
-      let lists: ReturnType<typeof listsOf>;
-      try {
-        lists = bytes && listsOf(parse(bytes));
-      } catch {
-        // not a value this app can have stored completely
-      }
-      if (!lists) {
-        console.warn(`tc-travel: an old version of "${key}" is incomplete and stays where it is`);
-        continue;
-      }
-      for (const [field, list] of lists) {
-        for (const entry of list) {
-          const id = identity(field, entry);
-          if (known.has(id)) continue;
-          known.add(id);
+async function readArchive(key: string): Promise<Archive> {
+  const saved = await readBytes(archiveKey(key));
+  return (saved ? parse(saved) : { entries: {}, cids: [] }) as Archive;
+}
+
+async function saveArchive(key: string, archive: Archive) {
+  const bytes = encode(archive);
+  await writeBytes(archiveKey(key), bytes);
+  await verifyStored(archiveKey(key), bytes);
+}
+
+async function preserveAndDelete(key: string, versions: string[], canDelete: () => boolean): Promise<void> {
+  const archive = await readArchive(key);
+  const current = await readBytes(key);
+  const known = new Map<string, unknown>();
+  const identity = (field: string, entry: unknown) => `${field}:${JSON.stringify(entry)}`;
+  for (const [field, list] of [...(listsOf(current ? parse(current) : null) ?? []), ...Object.entries(archive.entries)]) {
+    for (const entry of list) known.set(identity(field, entry), entry);
+  }
+
+  const checked = new Map<string, Lists>();
+  for (const cid of versions) {
+    const bytes = await readLocalFile(cid);
+    let lists: ReturnType<typeof listsOf>;
+    try {
+      lists = bytes ? listsOf(parse(bytes)) : archive.interrupted?.[cid];
+    } catch {
+      // not a value this app can have stored completely
+    }
+    if (!lists) {
+      console.warn(`tc-travel: an old version of "${key}" is incomplete and stays where it is`);
+      continue;
+    }
+    for (const [field, list] of lists) {
+      // Reuse unchanged entries across versions kept for a possible interruption.
+      for (const [index, entry] of list.entries()) {
+        const id = identity(field, entry);
+        if (known.has(id)) {
+          list[index] = known.get(id);
+        } else {
+          known.set(id, entry);
           (archive.entries[field] ??= []).push(entry);
         }
       }
-      archive.cids.push(cid);
     }
-
-    const bytes = encode(archive);
-    await writeBytes(archiveKey(key), bytes);
-    await verifyStored(archiveKey(key), bytes);
-    if (moving()) return; // a tab with an earlier version saved meanwhile; its copy moves first
-    await deleteLocalFiles(versions.filter((cid) => archive.cids.includes(cid)));
+    checked.set(cid, lists);
+    if (!archive.cids.includes(cid)) archive.cids.push(cid);
   }
-  localStorage.setItem(cleanedKey(key), "1");
+
+  if (!checked.size) return;
+  await saveArchive(key, archive);
+  if (!canDelete()) return;
+  await deleteLocalFiles([...checked.keys()], async (cid) => {
+    (archive.interrupted ??= {})[cid] = checked.get(cid)!;
+    await saveArchive(key, archive);
+  });
+  if (archive.interrupted) {
+    for (const cid of checked.keys()) delete archive.interrupted[cid];
+    if (!Object.keys(archive.interrupted).length) delete archive.interrupted;
+    await saveArchive(key, archive);
+  }
 }
 
 // --- API --------------------------------------------------------------------------

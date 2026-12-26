@@ -42,10 +42,11 @@ export function concatBytes(parts: Uint8Array[]): Uint8Array {
   return all;
 }
 
-/** The content of a stored file; undefined when a block of it is not on this device. */
-export async function readLocalFile(cid: string): Promise<Uint8Array | undefined> {
-  const dir = CID.test(cid) ? await openBlockDir() : undefined;
+/** The content of a stored file, if all blocks are local and the requested name matches. */
+export async function readLocalFile(cid: string, name?: string): Promise<Uint8Array | undefined> {
+  const dir = (name ? MANIFEST_CID : CID).test(cid) ? await openBlockDir() : undefined;
   const manifest = dir && (await readBlock(dir, cid));
+  if (manifest && name && !manifestStart(name).every((byte, i) => byte === manifest[i])) return undefined;
   const chunks = manifest ? listedChunks(manifest) : [];
   if (!dir || !chunks.length) return undefined;
   const parts: Uint8Array[] = [];
@@ -91,7 +92,7 @@ async function manifestCids(dir: FileSystemDirectoryHandle): Promise<string[]> {
 /** Deletes stored files, except chunks that any other file on this origin
  *  lists too: equal content has equal CIDs, whichever app stored it. Can be
  *  repeated after a failure, because each manifest goes after its chunks. */
-export async function deleteLocalFiles(cids: string[]): Promise<void> {
+export async function deleteLocalFiles(cids: string[], onPartial: (cid: string) => Promise<void>): Promise<void> {
   const dir = await openBlockDir();
   if (!dir) return;
   const doomed = new Map<string, string[]>();
@@ -100,20 +101,34 @@ export async function deleteLocalFiles(cids: string[]): Promise<void> {
     if (manifest) doomed.set(cid, listedChunks(manifest));
   }
   if (!doomed.size) return;
-  const shared = new Set<string>();
+  // Delete a shared chunk with its last owner. If deletion stops partway,
+  // every file after the interrupted one must still be readable on retry.
+  const lastOwner = new Map<string, string>();
+  for (const [cid, chunks] of doomed) {
+    for (const chunk of chunks) lastOwner.set(chunk, cid);
+  }
   for (const cid of await manifestCids(dir)) {
     if (doomed.has(cid)) continue;
     const manifest = await readBlock(dir, cid);
-    if (manifest) for (const chunk of listedChunks(manifest)) shared.add(chunk);
+    if (manifest) for (const chunk of listedChunks(manifest)) lastOwner.delete(chunk);
   }
   for (const [cid, chunks] of doomed) {
-    for (const chunk of new Set(chunks)) {
-      if (shared.has(chunk)) continue;
-      // An empty list ("[]") is content that another tab may be storing right
-      // now, and it says nothing about anyone, so it stays.
-      const size = (await existing(dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
-      if (size > 2) await existing(dir.removeEntry(chunk));
+    let removedChunk = false;
+    try {
+      for (const chunk of new Set(chunks)) {
+        if (lastOwner.get(chunk) !== cid) continue;
+        // An empty list ("[]") is content that another tab may be storing right
+        // now, and it says nothing about anyone, so it stays.
+        const size = (await existing(dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
+        if (size > 2) {
+          await existing(dir.removeEntry(chunk));
+          removedChunk = true;
+        }
+      }
+      await existing(dir.removeEntry(cid));
+    } catch (error) {
+      if (removedChunk) await onPartial(cid);
+      throw error;
     }
-    await existing(dir.removeEntry(cid));
   }
 }

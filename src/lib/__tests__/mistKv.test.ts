@@ -376,6 +376,76 @@ describe("removing the versions that earlier saves left behind", () => {
     expect(values.has(CLEANED)).toBe(false);
   });
 
+  it.each(["previous", "retired", "partially removed retired"])("rechecks the %s version after a failed deletion and an edit", async (kind) => {
+    const old = [entry("dummy", "dummy before"), entry("dummy removed")];
+    const current = [entry("dummy", "dummy after")];
+    addFakeFile(blocks, "dummy-photo.jpg", "dummy photo");
+    addOld([entry("dummy other")], "dummy-other-app");
+    const others = new Map(blocks);
+    const app = await open();
+    if (kind === "previous") {
+      await app.mistKvSet(KEY, old);
+      addOld(old);
+    } else {
+      seedOld(old);
+    }
+    const before = new Map(blocks);
+    const partial = kind === "partially removed retired";
+    failRemove = (cid) => !partial || cid.startsWith("bafyrei");
+    expect(await app.mistKvGet(KEY, true)).toEqual(old);
+    await app.removeOldVersions(KEY);
+    if (partial) expect(blocks.size).toBe(before.size - 1);
+    else expect(blocks).toEqual(before);
+    const remaining = new Map(blocks);
+    await app.mistKvSet(KEY, current);
+
+    failRemove = () => false;
+    kvSet.mockImplementationOnce(async () => {}); // write appears successful, read-back fails
+    expect(await start()).toEqual(current);
+    expect(blocks).toEqual(remaining);
+    expect(values.has(CLEANED)).toBe(false);
+
+    expect(await start()).toEqual(current);
+    expect(archived().list).toEqual(old);
+    expect(blocks).toEqual(others);
+    expect(values.get(CLEANED)).toBe("1");
+  });
+
+  it("rechecks a partially deleted version and the next one sharing its chunks", async () => {
+    const shared = entry("dummy shared", "dummy".repeat(10));
+    const first = entry("dummy first");
+    const second = entry("dummy second");
+    await (await open()).mistKvSet(KEY, [shared, first, second]);
+    const cid = addOld([shared, first], KEY, 30);
+    addOld([shared, second], KEY, 30);
+    failRemove = (name) => name === cid;
+    await start();
+    expect(values.has(CLEANED)).toBe(false);
+
+    await (await open()).mistKvSet(KEY, []);
+    failRemove = () => false;
+    expect(await start()).toEqual([]);
+    expect(archived().list).toEqual([shared, first, second]);
+    expect(JSON.parse(text(kv.get(ARCHIVE))).interrupted).toBeUndefined();
+    expect(blocks.size).toBe(0);
+  });
+
+  it("does not delete a different file named by a stale retirement marker", async () => {
+    values.set(RETIRED, addOld([entry("dummy")], "dummy-other-app"));
+    const others = new Map(blocks);
+    await start();
+    expect(blocks).toEqual(others);
+    expect(kv.has(ARCHIVE)).toBe(false);
+  });
+
+  it("keeps an unreadable version even when an earlier run recorded its CID", async () => {
+    const cid = addOld([entry("dummy")]);
+    kv.set(ARCHIVE, new TextEncoder().encode(JSON.stringify({ entries: {}, cids: [cid] })));
+    blocks.delete([...blocks.keys()][0]);
+    await start();
+    expect(blocks.has(cid)).toBe(true);
+  });
+
   it.each(["bafkrei", "bafyrei"])("finishes on the next start when removing a %s block fails", async (prefix) => {
     addOld([entry("lost"), entry("lost too")], KEY, 10);
     let left = 1;
