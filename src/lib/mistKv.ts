@@ -109,20 +109,11 @@ function combine(current: unknown, other: unknown): unknown {
 
 // --- moving values written by earlier versions ------------------------------------
 
-async function deleteRetired(key: string, cid = localStorage.getItem(retiredKey(key)), verified?: Lists): Promise<void> {
+async function deleteRetired(key: string, cid = localStorage.getItem(retiredKey(key))): Promise<void> {
   if (!cid) return;
   try {
     const stillRetired = () => localStorage.getItem(pointerKey(key)) !== cid;
-    if (verified && stillRetired()) {
-      // The initial move just read this exact value back from private storage.
-      await deleteLocalFiles([cid], async () => {
-        const archive = await readArchive(key);
-        (archive.interrupted ??= {})[cid] = verified;
-        await saveArchive(key, archive);
-      });
-    } else if (stillRetired() && (await findLocalFiles(key)).includes(cid)) {
-      await preserveAndDelete(key, [cid], stillRetired);
-    }
+    if (stillRetired()) await preserveAndDelete(key, stillRetired, cid);
     localStorage.removeItem(retiredKey(key));
   } catch (error) {
     console.warn(`tc-travel: failed to delete the old copy of "${key}"; retrying on the next start`, error);
@@ -137,7 +128,7 @@ async function verifyStored(key: string, expected: Uint8Array): Promise<void> {
 }
 
 /** Drops the old copy at `cid`. Throws while that copy still counts as current. */
-async function retire(key: string, cid: string, expected: Uint8Array, verified?: Lists): Promise<void> {
+async function retire(key: string, cid: string, expected: Uint8Array): Promise<void> {
   await verifyStored(key, expected);
   if (localStorage.getItem(pointerKey(key)) !== cid) return;
   await deleteRetired(key);
@@ -149,7 +140,7 @@ async function retire(key: string, cid: string, expected: Uint8Array, verified?:
   }
   localStorage.removeItem(pointerKey(key));
   localStorage.removeItem(cleanedKey(key)); // whoever wrote this copy left older ones as well
-  await deleteRetired(key, cid, verified);
+  await deleteRetired(key, cid);
 }
 
 async function load(key: string, strict: boolean): Promise<unknown> {
@@ -160,11 +151,10 @@ async function load(key: string, strict: boolean): Promise<unknown> {
     await deleteRetired(key);
     return value;
   }
-  let original: unknown;
   try {
     const bytes = await readLocalFile(cid, key);
     if (!bytes) throw new Error(`Saved "${key}" is not on this device`);
-    original = parse(bytes);
+    const original = parse(bytes);
     if (original !== null) value = value === null ? original : combine(original, value);
   } catch (error) {
     if (strict) throw error;
@@ -176,7 +166,7 @@ async function load(key: string, strict: boolean): Promise<unknown> {
   try {
     const bytes = encode(value);
     await writeBytes(key, bytes);
-    await retire(key, cid, bytes, value === original ? listsOf(original) : undefined);
+    await retire(key, cid, bytes);
   } catch (error) {
     console.warn(`tc-travel: failed to move "${key}"; retrying on the next save or start`, error);
   }
@@ -217,8 +207,7 @@ async function archiveAndDelete(key: string): Promise<void> {
   const moving = () => localStorage.getItem(pointerKey(key)) || localStorage.getItem(retiredKey(key));
   if (localStorage.getItem(cleanedKey(key)) || moving()) return;
 
-  const versions = await findLocalFiles(key);
-  if (versions.length) await preserveAndDelete(key, versions, () => !moving());
+  await preserveAndDelete(key, () => !moving());
   if (!moving()) localStorage.setItem(cleanedKey(key), "1");
 }
 
@@ -233,8 +222,15 @@ async function saveArchive(key: string, archive: Archive) {
   await verifyStored(archiveKey(key), bytes);
 }
 
-async function preserveAndDelete(key: string, versions: string[], canDelete: () => boolean): Promise<void> {
+async function preserveAndDelete(key: string, canDelete: () => boolean, retired?: string): Promise<void> {
+  const matches = (cid: string) => !retired || cid === retired;
+  const versions = (await findLocalFiles(key)).filter(matches);
   const archive = await readArchive(key);
+  // A restart can also follow removal of the manifest itself. Reconcile
+  // those snapshots too, but only delete files found by exact name above.
+  const pending = Object.keys(archive.interrupted ?? {}).filter(matches);
+  const candidates = new Set([...pending, ...versions]);
+  if (!candidates.size) return;
   const current = await readBytes(key);
   const known = new Map<string, unknown>();
   const identity = (field: string, entry: unknown) => `${field}:${JSON.stringify(entry)}`;
@@ -242,9 +238,9 @@ async function preserveAndDelete(key: string, versions: string[], canDelete: () 
     for (const entry of list) known.set(identity(field, entry), entry);
   }
 
-  const checked = new Map<string, Lists>();
-  for (const cid of versions) {
-    const bytes = await readLocalFile(cid);
+  const checked = new Set<string>();
+  for (const cid of candidates) {
+    const bytes = await readLocalFile(cid, key);
     let lists: ReturnType<typeof listsOf>;
     try {
       lists = bytes ? listsOf(parse(bytes)) : archive.interrupted?.[cid];
@@ -267,19 +263,18 @@ async function preserveAndDelete(key: string, versions: string[], canDelete: () 
         }
       }
     }
-    checked.set(cid, lists);
+    // Even entries still in current may be edited before the next start.
+    (archive.interrupted ??= {})[cid] = lists;
+    checked.add(cid);
     if (!archive.cids.includes(cid)) archive.cids.push(cid);
   }
 
   if (!checked.size) return;
   await saveArchive(key, archive);
   if (!canDelete()) return;
-  await deleteLocalFiles([...checked.keys()], async (cid) => {
-    (archive.interrupted ??= {})[cid] = checked.get(cid)!;
-    await saveArchive(key, archive);
-  });
+  await deleteLocalFiles(versions.filter((cid) => checked.has(cid)));
   if (archive.interrupted) {
-    for (const cid of checked.keys()) delete archive.interrupted[cid];
+    for (const cid of checked) delete archive.interrupted[cid];
     if (!Object.keys(archive.interrupted).length) delete archive.interrupted;
     await saveArchive(key, archive);
   }

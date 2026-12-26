@@ -411,6 +411,86 @@ describe("removing the versions that earlier saves left behind", () => {
     expect(values.get(CLEANED)).toBe("1");
   });
 
+  it.each([
+    ["tc-travel:solo:diary", true, "write"],
+    [KEY, false, "read-back"],
+    ["tc-travel:journey", true, "read-back"],
+    ["tc-travel:journey", false, "write"],
+  ] as const)("protects %s (retired=%s) through failed snapshot %s, interruption and edit", async (key, retired, failure) => {
+    const list = [entry("dummy", "dummy before"), entry("dummy removed")];
+    const edited = [entry("dummy", "dummy after")];
+    const journey = key === "tc-travel:journey";
+    const old = journey ? { pins: list, diary: [entry("dummy diary")] } : list;
+    const current = journey ? { pins: edited, diary: [] } : edited;
+    const archive = `${key}:old-versions`;
+    const cleaned = `${key}:old-versions-removed`;
+    const snapshot = () => JSON.parse(text(kv.get(archive)));
+    addFakeFile(blocks, "dummy-photo.jpg", "dummy image");
+    addFakeFile(blocks, "dummy-other-app", JSON.stringify(old).slice(0, 20));
+    const others = new Map(blocks);
+    const cid = addOld(old, key, 20);
+    if (retired) values.set(`${key}:cid`, cid);
+    else await (await open()).mistKvSet(key, old);
+    const before = new Map(blocks);
+
+    // Fail only the complete snapshot, even if a delta was already saved.
+    const save = kvSet.getMockImplementation()!;
+    let rejectSnapshot = true;
+    let interrupted = false;
+    kvSet.mockImplementation(async (name: string, bytes: Uint8Array) => {
+      if (name === archive) {
+        if (interrupted) throw new Error("dummy storage offline");
+        if (rejectSnapshot && JSON.parse(text(bytes)).interrupted?.[cid]) {
+          if (failure === "write") throw new Error("dummy disk full");
+          kvGet.mockResolvedValueOnce(new Uint8Array(bytes.length));
+        }
+      }
+      await save(name, bytes);
+    });
+    expect(await start(key)).toEqual(old);
+    expect(blocks).toEqual(before);
+    expect(values.has(cleaned)).toBe(false);
+
+    rejectSnapshot = false;
+    let removals = 0;
+    failRemove = () => {
+      interrupted = true; // no further archive writes, including in error handlers
+      return ++removals === 2;
+    };
+    expect(await start(key)).toEqual(old);
+    expect(blocks.size).toBe(before.size - 1);
+    expect(blocks.has(cid)).toBe(true);
+    expect(Object.fromEntries(snapshot().interrupted[cid])).toEqual(journey ? old : { list });
+    expect(values.has(cleaned)).toBe(false);
+
+    await (await open()).mistKvSet(key, current);
+    interrupted = false;
+    failRemove = () => false;
+    expect(await start(key)).toEqual(current);
+    expect(snapshot().entries).toEqual(journey ? old : { list });
+    expect(snapshot().interrupted).toBeUndefined();
+    expect(blocks).toEqual(others);
+    expect(values.get(cleaned)).toBe("1");
+  });
+
+  it("reconciles the snapshot after a restart even if the manifest was already removed", async () => {
+    const old = [entry("dummy before")];
+    const app = await open();
+    await app.mistKvSet(KEY, old);
+    const cid = addOld(old);
+    failRemove = (name) => {
+      if (name === cid) kvSet.mockRejectedValueOnce(new Error("dummy disk full"));
+      return false;
+    };
+    await app.removeOldVersions(KEY);
+    expect(blocks.size).toBe(0);
+    expect(values.has(CLEANED)).toBe(false);
+    await app.mistKvSet(KEY, []);
+    expect(await start()).toEqual([]);
+    expect(archived().list).toEqual(old);
+    expect(JSON.parse(text(kv.get(ARCHIVE))).interrupted).toBeUndefined();
+  });
+
   it("rechecks a partially deleted version and the next one sharing its chunks", async () => {
     const shared = entry("dummy shared", "dummy".repeat(10));
     const first = entry("dummy first");

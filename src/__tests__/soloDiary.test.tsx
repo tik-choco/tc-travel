@@ -3,6 +3,7 @@
 // written, write failures never reached the UI, and an unreadable journal looked
 // empty — so the next save replaced it. Everything here goes through the real
 // screen, and the verdict is always the text found after reopening the app.
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,11 +45,9 @@ vi.mock("@tik-choco/mistlib-web", async (importOriginal) => ({
 
 let root: HTMLDivElement | null = null;
 
-// Only microtasks: no timer fires, so nothing here can hide a delayed write.
-const settle = () =>
-  act(async () => {
-    for (let i = 0; i < 100; i++) await Promise.resolve();
-  });
+// Drain the whole migration and archive read-back chain. The app's timeout
+// clock stays frozen, so a delayed write cannot pass as an immediate save.
+const settle = () => act(async () => { await nextTurn(); });
 
 async function openApp() {
   vi.resetModules();

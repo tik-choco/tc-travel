@@ -92,7 +92,7 @@ async function manifestCids(dir: FileSystemDirectoryHandle): Promise<string[]> {
 /** Deletes stored files, except chunks that any other file on this origin
  *  lists too: equal content has equal CIDs, whichever app stored it. Can be
  *  repeated after a failure, because each manifest goes after its chunks. */
-export async function deleteLocalFiles(cids: string[], onPartial: (cid: string) => Promise<void>): Promise<void> {
+export async function deleteLocalFiles(cids: string[]): Promise<void> {
   const dir = await openBlockDir();
   if (!dir) return;
   const doomed = new Map<string, string[]>();
@@ -113,22 +113,15 @@ export async function deleteLocalFiles(cids: string[], onPartial: (cid: string) 
     if (manifest) for (const chunk of listedChunks(manifest)) lastOwner.delete(chunk);
   }
   for (const [cid, chunks] of doomed) {
-    let removedChunk = false;
-    try {
-      for (const chunk of new Set(chunks)) {
-        if (lastOwner.get(chunk) !== cid) continue;
-        // An empty list ("[]") is content that another tab may be storing right
-        // now, and it says nothing about anyone, so it stays.
-        const size = (await existing(dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
-        if (size > 2) {
-          await existing(dir.removeEntry(chunk));
-          removedChunk = true;
-        }
+    for (const chunk of new Set(chunks)) {
+      if (lastOwner.get(chunk) !== cid) continue;
+      // An empty list ("[]") is content that another tab may be storing right
+      // now, and it says nothing about anyone, so it stays.
+      const size = (await existing(dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
+      if (size > 2) {
+        await existing(dir.removeEntry(chunk));
       }
-      await existing(dir.removeEntry(cid));
-    } catch (error) {
-      if (removedChunk) await onPartial(cid);
-      throw error;
     }
+    await existing(dir.removeEntry(cid));
   }
 }
