@@ -85,8 +85,11 @@ HKDF は UTF-8 の鍵文字列、記録された salt、SHA-256、空の info �
   `tc-storage-snapshot-v1` / `tc-storage-folder-keys-v1` への参照は完全削除。
 - `mistNode.ts`: `tc-storage-did-identity-v1` の直読みを**廃止**。代替は共有
   ポインタ `tc-shared-did-identity-cid-v1` 経由の遅延採用: ノード初期化後に
-  cid を storage_get → identity JSON の `.did` を検証して `tc-travel:nodeId` に
-  保存 (= 次回セッションから family DID で参加)。失敗は無音フォールバック。
+  端末内の identity 記録を読み、`.did` を検証して `tc-travel:nodeId` に
+  保存 (= 次回セッションから family DID で参加)。失敗時は今の nodeId のまま続ける。
+  読み取りは `sharedDid.ts`: mistlib の KV `tc-shared-did-identity-v1` を優先し
+  (ポインタは `kv:tc-shared-did-identity-v1`)、旧形式の CID なら OPFS の
+  `mistlib-blocks` を直接読む。storage_get は使わず、記録もポインタも変更しない。
 - UI 文言: 「TC Storage」→「ドライブ」系へ (album: ドライブに保存/保存済み/失敗、
   ar: ドライブから選ぶ 等)。8言語すべて更新。
 - エクスポートするフォルダ名 "TC Travel" は出所を示す**データ**なので維持。

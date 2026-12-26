@@ -7,17 +7,12 @@
 // per page; call leaveAllRooms() before initializing another node." Both photo
 // storage (store.ts) and collab rooms (collab.ts) must go through this one
 // shared instance instead. Adapted from tc-note's src/lib/mistNode.ts.
-import { MistNode, storage_get } from "@tik-choco/mistlib-web";
+import { MistNode } from "@tik-choco/mistlib-web";
 import { mistSignalingConfig } from "./drive/mistSignaling";
+import { readSharedDid } from "./sharedDid";
 import { createSharedNodeScope, type MistNodeLike } from "@tik-choco/mistai";
 
 const NODE_ID_KEY = "tc-travel:nodeId";
-// Family-wide shared pointer (see docs/INTEGRATION.md): a plain CID string
-// for a small identity record whose `.did` field, once adopted, lets every
-// app in the family converge on the same mist nodeId. tc-travel only ever
-// reads this pointer — lazily, after its own node is already initialized
-// (see adoptSharedFamilyDid below) — and never writes it.
-const SHARED_DID_IDENTITY_CID_KEY = "tc-shared-did-identity-cid-v1";
 
 function loadOrCreateNodeId(): string {
   let id = localStorage.getItem(NODE_ID_KEY);
@@ -148,13 +143,8 @@ function adoptSharedFamilyDid(): void {
   void (async () => {
     try {
       if (getPageNodeId().startsWith("did:")) return; // already on the family DID
-      const cid = localStorage.getItem(SHARED_DID_IDENTITY_CID_KEY)?.trim();
-      if (!cid) return;
-      const raw = await storage_get(cid);
-      const text = new TextDecoder().decode(new Uint8Array(raw));
-      const parsed = JSON.parse(text) as { did?: unknown } | null;
-      const did = parsed?.did;
-      if (typeof did !== "string" || !did.startsWith("did:")) return;
+      const did = await readSharedDid();
+      if (!did) return;
       localStorage.setItem(NODE_ID_KEY, did);
     } catch (error) {
       console.warn("tc-travel: failed to adopt shared family DID identity", error);
