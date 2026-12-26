@@ -262,3 +262,142 @@ describe("moving values that an earlier version stored as peer-readable blocks",
     expectMoved([entry("a"), entry("b")]);
   });
 });
+
+describe("removing the versions that earlier saves left behind", () => {
+  const ARCHIVE = `${KEY}:old-versions`;
+  const CLEANED = `${KEY}:old-versions-removed`;
+  const addOld = (value: unknown, name = KEY, chunkSize?: number) => addFakeFile(blocks, name, JSON.stringify(value), chunkSize);
+  const archived = () => JSON.parse(text(kv.get(ARCHIVE))).entries;
+
+  /** What the app does on start. */
+  async function start(key = KEY) {
+    const { mistKvGet, removeOldVersions } = await open();
+    const value = await mistKvGet(key, true);
+    await removeOldVersions(key);
+    return value;
+  }
+
+  it("deletes them after the move and keeps what only they had, oldest first", async () => {
+    addOld([entry("a", "first draft"), entry("lost")]);
+    addOld([entry("a", "second draft")]);
+    addOld([entry("a", "final")]);
+    seedOld([entry("a", "final"), entry("b")]);
+    expect(await start()).toEqual([entry("a", "final"), entry("b")]);
+    expect(blocks.size).toBe(0);
+    expect(archived()).toEqual({ list: [entry("a", "first draft"), entry("lost"), entry("a", "second draft")] });
+    expect(JSON.parse(text(kv.get(KEY)))).toEqual([entry("a", "final"), entry("b")]);
+  });
+
+  it("keeps the lists of the travel record apart", async () => {
+    const journey = "tc-travel:journey";
+    kv.set(journey, new TextEncoder().encode(JSON.stringify({ pins: [entry("p")], photos: [], diary: [] })));
+    addOld({ pins: [entry("p"), entry("q")], photos: [entry("photo")], diary: [] }, journey);
+    await start(journey);
+    expect(blocks.size).toBe(0);
+    expect(JSON.parse(text(kv.get(`${journey}:old-versions`))).entries).toEqual({ pins: [entry("q")], photos: [entry("photo")] });
+  });
+
+  it("leaves photos, other apps, similar names and shared chunks untouched", async () => {
+    const same = [entry("same-content")];
+    addFakeFile(blocks, "photo-dummy.jpg", "\u00ff dummy image");
+    addFakeFile(blocks, "companion-dummy.vrm", "dummy model");
+    addFakeFile(blocks, "note-dummy.json", JSON.stringify(same)); // another app, same chunk as an old version
+    addOld([entry("d")], "tc-travel:solo:diary");
+    addOld([entry("x")], `${KEY}2`);
+    addOld([entry("y")], `x${KEY}`);
+    addOld([entry("z")], "tc-travel:solo:pin");
+    addFakeFile(blocks, "about.txt", `mentions ${KEY}`);
+    addFakeFile(blocks, `a long name that contains ${KEY} in it`, "dummy");
+    blocks.set("bafyrei" + "a".repeat(52), new Uint8Array()); // a damaged file of unknown origin
+    blocks.set("unrelated-file", new TextEncoder().encode(KEY));
+    const others = new Map(blocks);
+
+    addOld(same);
+    addOld([entry("a")]);
+    await start();
+    expect(blocks).toEqual(others);
+  });
+
+  it("can still read old versions that share a chunk with the moved one", async () => {
+    addOld([entry("a", "x".repeat(20)), entry("lost")], KEY, 30);
+    seedOld([entry("a", "x".repeat(20)), entry("b")], 30);
+    await start();
+    expect(archived()).toEqual({ list: [entry("lost")] });
+    expect(blocks.size).toBe(0);
+  });
+
+  it("runs once, but again after an earlier app version has saved and been moved", async () => {
+    addOld([entry("a")]);
+    await start();
+    expect(values.get(CLEANED)).toBe("1");
+    addOld([entry("late")]);
+    await start();
+    expect(blocks.size).toBe(2);
+    seedOld([entry("b")]);
+    await start();
+    expect(blocks.size).toBe(0);
+    expect(archived()).toEqual({ list: [entry("a"), entry("late")] });
+  });
+
+  it("deletes nothing while the current value has not been moved", async () => {
+    addOld([entry("a")]);
+    seedOld([entry("b")]);
+    kvSet.mockRejectedValueOnce(new Error("disk full"));
+    await start();
+    expect(blocks.size).toBe(4);
+    expect(kv.has(ARCHIVE)).toBe(false);
+    expect(values.has(CLEANED)).toBe(false);
+  });
+
+  it.each([
+    ["cannot be written", () => kvSet.mockRejectedValueOnce(new Error("disk full"))],
+    ["cannot be read back", () => kvSet.mockImplementationOnce(async () => {})],
+  ])("deletes nothing when the kept entries %s, and retries on the next start", async (_name, arrange) => {
+    addOld([entry("lost")]);
+    arrange();
+    await start();
+    expect(blocks.size).toBe(2);
+    expect(values.has(CLEANED)).toBe(false);
+    await start();
+    expect(blocks.size).toBe(0);
+    expect(archived()).toEqual({ list: [entry("lost")] });
+  });
+
+  it("deletes nothing when the current value or a version cannot be read", async () => {
+    addOld([entry("lost")]);
+    const { removeOldVersions } = await open();
+    kvGet.mockRejectedValue(new Error("unavailable"));
+    await removeOldVersions(KEY);
+    kvGet.mockImplementation(async (key: string) => kv.get(key));
+    failRead = true;
+    await removeOldVersions(KEY);
+    expect(blocks.size).toBe(2);
+    expect(kv.size).toBe(0);
+    expect(values.has(CLEANED)).toBe(false);
+  });
+
+  it.each(["bafkrei", "bafyrei"])("finishes on the next start when removing a %s block fails", async (prefix) => {
+    addOld([entry("lost"), entry("lost too")], KEY, 10);
+    let left = 1;
+    failRemove = (name) => name.startsWith(prefix) && left-- <= 0;
+    addOld([entry("other")]);
+    await start();
+    expect(blocks.size).toBeGreaterThan(0);
+    expect(values.has(CLEANED)).toBe(false);
+    failRemove = () => false;
+    await start();
+    expect(blocks.size).toBe(0);
+    expect(archived()).toEqual({ list: [entry("lost"), entry("lost too"), entry("other")] });
+  });
+
+  it("leaves a version it cannot keep, because a chunk is missing or it is not a list", async () => {
+    addOld([entry("damaged", "x".repeat(20))], KEY, 30);
+    blocks.delete([...blocks.keys()][0]);
+    addOld("not a list");
+    const left = new Map(blocks);
+    addOld([entry("a")]);
+    await start();
+    expect(blocks).toEqual(left);
+    expect(archived()).toEqual({ list: [entry("a")] });
+  });
+});

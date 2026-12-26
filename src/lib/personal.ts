@@ -6,7 +6,7 @@
 // at a time (see collab.ts / mistNode.ts's "one MistNode per page" note).
 import { useEffect, useState } from "preact/hooks";
 import type { DiaryEntry, EncounterPin, JoinedRoom, Photo, Profile } from "./types";
-import { mistKvGet, mistKvSet } from "./mistKv";
+import { mistKvGet, mistKvSet, removeOldVersions } from "./mistKv";
 import { appendNewById } from "./backup/mergeById";
 
 const PROFILE_KEY = "tc-travel:profile";
@@ -261,6 +261,7 @@ function ensureJourneyLoaded(): Promise<void> {
   if (!journeyLoadPromise) {
     journeyLoadPromise = (async () => {
       const fromKv = await mistKvGet<JourneyStore>(JOURNEY_KEY);
+      void removeOldVersions(JOURNEY_KEY);
       if (fromKv) {
         journeyCache = fromKv;
         return;

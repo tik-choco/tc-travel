@@ -5,16 +5,22 @@
 // Earlier versions did use storage_add and kept the CID in localStorage under
 // `${key}:cid`. Such a value is read from this device only, moved to the
 // key-value store, and its blocks are deleted once the copy can be read back.
-// While that pointer exists, its content counts as current: only a version
-// that had not been updated yet can have written it.
+// Every save left the version before it behind as well; removeOldVersions
+// deletes those after the move. While that pointer exists, its content counts
+// as current: only a version that had not been updated yet can have written it.
 import { storage_kv_delete, storage_kv_get, storage_kv_set } from "@tik-choco/mistlib-web";
 import { appendNewById } from "./backup/mergeById";
-import { concatBytes, deleteLocalFile, readLocalFile } from "./localBlocks";
+import { concatBytes, deleteLocalFiles, findLocalFiles, readLocalFile } from "./localBlocks";
 import { ensureMistNode } from "./mistNode";
 
 const pointerKey = (key: string) => `${key}:cid`;
 /** CID whose value was moved but whose blocks may still have to be deleted. */
 const retiredKey = (key: string) => `${key}:cid-retired`;
+
+/** Set once the versions before the moved one are gone too. */
+const cleanedKey = (key: string) => `${key}:old-versions-removed`;
+/** Where removeOldVersions keeps what only those versions had. */
+const archiveKey = (key: string) => `${key}:old-versions`;
 
 /** Keys whose last load failed; the caller may be working on an empty value. */
 const unread = new Set<string>();
@@ -106,19 +112,23 @@ function combine(current: unknown, other: unknown): unknown {
 async function deleteRetired(key: string, cid = localStorage.getItem(retiredKey(key))): Promise<void> {
   if (!cid) return;
   try {
-    if (localStorage.getItem(pointerKey(key)) !== cid) await deleteLocalFile(cid);
+    if (localStorage.getItem(pointerKey(key)) !== cid) await deleteLocalFiles([cid]);
     localStorage.removeItem(retiredKey(key));
   } catch (error) {
     console.warn(`tc-travel: failed to delete the old copy of "${key}"; retrying on the next start`, error);
   }
 }
 
-/** Drops the old copy at `cid`. Throws while that copy still counts as current. */
-async function retire(key: string, cid: string, expected: Uint8Array): Promise<void> {
+async function verifyStored(key: string, expected: Uint8Array): Promise<void> {
   const copy = await readBytes(key);
   if (copy?.length !== expected.length || !copy.every((byte, i) => byte === expected[i])) {
     throw new Error(`Saved "${key}" could not be read back`);
   }
+}
+
+/** Drops the old copy at `cid`. Throws while that copy still counts as current. */
+async function retire(key: string, cid: string, expected: Uint8Array): Promise<void> {
+  await verifyStored(key, expected);
   if (localStorage.getItem(pointerKey(key)) !== cid) return;
   await deleteRetired(key);
   try {
@@ -127,6 +137,7 @@ async function retire(key: string, cid: string, expected: Uint8Array): Promise<v
     // Only needed when the deletion below is interrupted.
   }
   localStorage.removeItem(pointerKey(key));
+  localStorage.removeItem(cleanedKey(key)); // whoever wrote this copy left older ones as well
   await deleteRetired(key, cid);
 }
 
@@ -163,6 +174,74 @@ async function load(key: string, strict: boolean): Promise<unknown> {
 /** Tabs share the store, and a value can span several entries. */
 function exclusive<T>(key: string, run: () => Promise<T>): Promise<T> {
   return navigator.locks ? (navigator.locks.request(`tc-travel:kv:${key}`, run) as Promise<T>) : run();
+}
+
+// --- versions before the moved one ---------------------------------------------------
+
+/** The entries that only older versions had, oldest first, by field of the value
+ *  ("list" when the value is itself a list). An entry whose content changed is
+ *  there once per content. */
+interface Archive {
+  entries: Record<string, unknown[]>;
+  /** Files whose entries are all in here or in the current value. */
+  cids: string[];
+}
+
+/** The lists in a value; undefined when it holds anything else. */
+function listsOf(value: unknown): [string, unknown[]][] | undefined {
+  if (value === null) return [];
+  if (Array.isArray(value)) return [["list", value]];
+  if (typeof value !== "object") return undefined;
+  const fields = Object.entries(value);
+  return fields.every(([, list]) => Array.isArray(list)) ? (fields as [string, unknown[]][]) : undefined;
+}
+
+async function archiveAndDelete(key: string): Promise<void> {
+  const moving = () => localStorage.getItem(pointerKey(key)) || localStorage.getItem(retiredKey(key));
+  if (localStorage.getItem(cleanedKey(key)) || moving()) return;
+
+  const versions = await findLocalFiles(key);
+  if (versions.length) {
+    const saved = await readBytes(archiveKey(key));
+    const archive = (saved ? parse(saved) : { entries: {}, cids: [] }) as Archive;
+    const current = await readBytes(key);
+    const known = new Set<string>();
+    const identity = (field: string, entry: unknown) => `${field}:${JSON.stringify(entry)}`;
+    for (const [field, list] of [...(listsOf(current ? parse(current) : null) ?? []), ...Object.entries(archive.entries)]) {
+      for (const entry of list) known.add(identity(field, entry));
+    }
+
+    for (const cid of versions) {
+      if (archive.cids.includes(cid)) continue; // an earlier run may have deleted parts of it
+      const bytes = await readLocalFile(cid);
+      let lists: ReturnType<typeof listsOf>;
+      try {
+        lists = bytes && listsOf(parse(bytes));
+      } catch {
+        // not a value this app can have stored completely
+      }
+      if (!lists) {
+        console.warn(`tc-travel: an old version of "${key}" is incomplete and stays where it is`);
+        continue;
+      }
+      for (const [field, list] of lists) {
+        for (const entry of list) {
+          const id = identity(field, entry);
+          if (known.has(id)) continue;
+          known.add(id);
+          (archive.entries[field] ??= []).push(entry);
+        }
+      }
+      archive.cids.push(cid);
+    }
+
+    const bytes = encode(archive);
+    await writeBytes(archiveKey(key), bytes);
+    await verifyStored(archiveKey(key), bytes);
+    if (moving()) return; // a tab with an earlier version saved meanwhile; its copy moves first
+    await deleteLocalFiles(versions.filter((cid) => archive.cids.includes(cid)));
+  }
+  localStorage.setItem(cleanedKey(key), "1");
 }
 
 // --- API --------------------------------------------------------------------------
@@ -202,4 +281,25 @@ export async function mistKvGet<T>(key: string, strict = false): Promise<T | nul
     unread.add(key);
     return null;
   }
+}
+
+let cleaning: Promise<void> = Promise.resolve();
+
+/** Deletes the versions of `key` that earlier app versions left as peer-readable
+ *  blocks, once its current value has been moved. What only those versions had
+ *  is first copied to `${key}:old-versions` in the key-value store and read
+ *  back: it may be the last copy of something an earlier failure lost. Never
+ *  rejects; a failure deletes nothing that isn't copied and is retried on the
+ *  next start. */
+export function removeOldVersions(key: string): Promise<void> {
+  // One key at a time: two runs would each spare a chunk both are to delete.
+  cleaning = cleaning.then(async () => {
+    try {
+      await ensureMistNode();
+      await exclusive("old-versions", () => exclusive(key, () => archiveAndDelete(key)));
+    } catch (error) {
+      console.warn(`tc-travel: failed to remove old versions of "${key}"; retrying on the next start`, error);
+    }
+  });
+  return cleaning;
 }

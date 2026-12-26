@@ -20,7 +20,13 @@ export function addFakeFile(blocks: Map<string, Uint8Array>, name: string, text:
     chunks.push(cid);
   }
   const root = fakeCid("bafyrei", name + chunks.join());
-  blocks.set(root, new Uint8Array([0xa3, 0xff, ...encoder.encode(`${name}\0${chunks.join("x;")}`), 0xfe]));
+  // DAG-CBOR as serde_cbor writes it; names of up to 23 bytes, up to 23 chunks.
+  const cborText = (value: string) => [...(value.length < 24 ? [0x60 + value.length] : [0x78, value.length]), ...encoder.encode(value)];
+  const size = [0x1a, ...[24, 16, 8, 0].map((shift) => (bytes.length >>> shift) & 0xff)];
+  blocks.set(root, new Uint8Array([
+    0xa3, ...cborText("name"), ...cborText(name), ...cborText("size"), ...size,
+    ...cborText("chunks"), 0x80 + chunks.length, ...chunks.flatMap(cborText),
+  ]));
   return root;
 }
 
@@ -30,7 +36,11 @@ export function fakeOpfs(blocks: Map<string, Uint8Array>, before: (operation: "r
       before("read", cid);
       const data = blocks.get(cid);
       if (!data) throw notFound();
-      return { getFile: async () => ({ size: data.length, arrayBuffer: async () => data.slice().buffer }) };
+      // Later additions count as later writes.
+      return { getFile: async () => Object.assign(new Blob([data.slice()]), { lastModified: [...blocks.keys()].indexOf(cid) }) };
+    },
+    async *keys() {
+      yield* [...blocks.keys()].reverse();
     },
     removeEntry: async (cid: string) => {
       before("remove", cid);

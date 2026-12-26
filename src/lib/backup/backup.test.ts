@@ -8,6 +8,7 @@ const { kv } = vi.hoisted(() => ({ kv: new Map<string, unknown>() }));
 vi.mock("../mistKv", () => ({
   mistKvGet: async (key: string) => structuredClone(kv.get(key) ?? null),
   mistKvSet: async (key: string, value: unknown) => { kv.set(key, structuredClone(value)); },
+  removeOldVersions: async () => {},
 }));
 
 afterEach(() => vi.unstubAllGlobals());

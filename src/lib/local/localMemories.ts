@@ -15,7 +15,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { DiaryEntry, EncounterPin, GeoPoint } from "../types";
 import { getProfile } from "../personal";
-import { mistKvGet, mistKvSet } from "../mistKv";
+import { mistKvGet, mistKvSet, removeOldVersions } from "../mistKv";
 import { appendNewById } from "../backup/mergeById";
 
 const PINS_KEY = "tc-travel:solo:pins";
@@ -113,6 +113,7 @@ function createKvList<T extends { id: string }>(key: string, strict = false) {
       loadFailed = false;
       loadPromise = (async () => {
         const fromKv = await mistKvGet<T[]>(key, strict);
+        void removeOldVersions(key);
         if (fromKv) {
           if (strict && !Array.isArray(fromKv)) throw new Error(`Invalid saved list "${key}"`);
           cache = fromKv;

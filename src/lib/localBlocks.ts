@@ -3,6 +3,8 @@
 // missing block to every connected peer.
 const BLOCK_DIR = "mistlib-blocks";
 const CID = /^baf[a-z2-7]{20,80}$/;
+/** A CIDv1 of DAG-CBOR with SHA-256, as storage_add returns for a manifest. */
+const MANIFEST_CID = /^bafyrei[a-z2-7]{52}$/;
 /** A CIDv1 of raw bytes with SHA-256, as a manifest lists its chunks. */
 const CHUNK_CID = /bafkrei[a-z2-7]{52}/g;
 
@@ -21,15 +23,14 @@ async function readBlock(dir: FileSystemDirectoryHandle, cid: string): Promise<U
   return file && new Uint8Array(await file.arrayBuffer());
 }
 
-/** The block directory and the chunks that the manifest `cid` lists, in order. */
-async function openFile(cid: string): Promise<{ dir: FileSystemDirectoryHandle; chunks: string[] } | undefined> {
-  if (!CID.test(cid)) return undefined;
+async function openBlockDir(): Promise<FileSystemDirectoryHandle | undefined> {
   const root = await navigator.storage.getDirectory();
-  const dir = await existing(root.getDirectoryHandle(BLOCK_DIR));
-  const manifest = dir && (await readBlock(dir, cid));
-  if (!dir || !manifest) return undefined;
-  return { dir, chunks: new TextDecoder("latin1").decode(manifest).match(CHUNK_CID) ?? [] };
+  return existing(root.getDirectoryHandle(BLOCK_DIR));
 }
+
+/** The chunks that a manifest lists, in order. */
+const listedChunks = (manifest: Uint8Array): string[] =>
+  new TextDecoder("latin1").decode(manifest).match(CHUNK_CID) ?? [];
 
 export function concatBytes(parts: Uint8Array[]): Uint8Array {
   const all = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
@@ -43,26 +44,76 @@ export function concatBytes(parts: Uint8Array[]): Uint8Array {
 
 /** The content of a stored file; undefined when a block of it is not on this device. */
 export async function readLocalFile(cid: string): Promise<Uint8Array | undefined> {
-  const file = await openFile(cid);
-  if (!file?.chunks.length) return undefined;
+  const dir = CID.test(cid) ? await openBlockDir() : undefined;
+  const manifest = dir && (await readBlock(dir, cid));
+  const chunks = manifest ? listedChunks(manifest) : [];
+  if (!dir || !chunks.length) return undefined;
   const parts: Uint8Array[] = [];
-  for (const chunk of file.chunks) {
-    const part = await readBlock(file.dir, chunk);
+  for (const chunk of chunks) {
+    const part = await readBlock(dir, chunk);
     if (!part) return undefined;
     parts.push(part);
   }
   return concatBytes(parts);
 }
 
-/** Deletes a stored file. Can be repeated after a failure: the manifest goes last. */
-export async function deleteLocalFile(cid: string): Promise<void> {
-  const file = await openFile(cid);
-  if (!file) return;
-  for (const chunk of new Set(file.chunks)) {
-    // Files with the same content share their chunks. An empty list ("[]") is
-    // the one content that other files are likely to have too, so it stays.
-    const size = (await existing(file.dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
-    if (size > 2) await existing(file.dir.removeEntry(chunk));
+/** Start of the DAG-CBOR manifest that storage_add(name) writes: a map of name, size, chunks. */
+function manifestStart(name: string): Uint8Array {
+  const text = new TextEncoder().encode(name);
+  if (text.length > 23) throw new Error("Name is too long for a one-byte CBOR header");
+  const field = (word: string) => [0x60 + word.length, ...new TextEncoder().encode(word)];
+  return new Uint8Array([0xa3, ...field("name"), 0x60 + text.length, ...text, ...field("size")]);
+}
+
+/** CIDs of the files stored under exactly `name`, oldest first. */
+export async function findLocalFiles(name: string): Promise<string[]> {
+  const start = manifestStart(name);
+  const dir = await openBlockDir();
+  if (!dir) return [];
+  const found: { cid: string; at: number }[] = [];
+  for (const cid of await manifestCids(dir)) {
+    const file = await existing(dir.getFileHandle(cid).then((handle) => handle.getFile()));
+    if (!file) continue;
+    const bytes = new Uint8Array(await file.slice(0, start.length).arrayBuffer());
+    if (bytes.length === start.length && start.every((byte, i) => byte === bytes[i])) {
+      found.push({ cid, at: file.lastModified });
+    }
   }
-  await existing(file.dir.removeEntry(cid));
+  return found.sort((a, b) => a.at - b.at).map(({ cid }) => cid);
+}
+
+async function manifestCids(dir: FileSystemDirectoryHandle): Promise<string[]> {
+  const cids: string[] = [];
+  for await (const cid of dir.keys()) if (MANIFEST_CID.test(cid)) cids.push(cid);
+  return cids;
+}
+
+/** Deletes stored files, except chunks that any other file on this origin
+ *  lists too: equal content has equal CIDs, whichever app stored it. Can be
+ *  repeated after a failure, because each manifest goes after its chunks. */
+export async function deleteLocalFiles(cids: string[]): Promise<void> {
+  const dir = await openBlockDir();
+  if (!dir) return;
+  const doomed = new Map<string, string[]>();
+  for (const cid of cids) {
+    const manifest = CID.test(cid) ? await readBlock(dir, cid) : undefined;
+    if (manifest) doomed.set(cid, listedChunks(manifest));
+  }
+  if (!doomed.size) return;
+  const shared = new Set<string>();
+  for (const cid of await manifestCids(dir)) {
+    if (doomed.has(cid)) continue;
+    const manifest = await readBlock(dir, cid);
+    if (manifest) for (const chunk of listedChunks(manifest)) shared.add(chunk);
+  }
+  for (const [cid, chunks] of doomed) {
+    for (const chunk of new Set(chunks)) {
+      if (shared.has(chunk)) continue;
+      // An empty list ("[]") is content that another tab may be storing right
+      // now, and it says nothing about anyone, so it stays.
+      const size = (await existing(dir.getFileHandle(chunk).then((handle) => handle.getFile())))?.size ?? 0;
+      if (size > 2) await existing(dir.removeEntry(chunk));
+    }
+    await existing(dir.removeEntry(cid));
+  }
 }
