@@ -6,17 +6,20 @@
 import { render } from "preact";
 import { act } from "preact/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { addFakeFile, fakeOpfs } from "../lib/__tests__/fakeBlocks";
 
 const KEY = "tc-travel:solo:diary";
 const POINTER = `${KEY}:cid`;
 const OLD = "Old text: the harbour at dawn.";
 const NEW = "New text: the harbour at dawn, and the ferry we missed.";
 
-// What survives closing the app: content-addressed blocks and localStorage.
+// What survives closing the app: mistlib's key-value store, the blocks that
+// earlier versions wrote, and localStorage.
 const device = vi.hoisted(() => ({
+  kv: new Map<string, Uint8Array>(),
   blocks: new Map<string, Uint8Array>(),
   values: new Map<string, string>(),
-  fail: new Set<"engine" | "bodyWrite" | "pointerWrite" | "bodyRead" | "pointerRead">(),
+  fail: new Set<"engine" | "write" | "read" | "blockRead" | "pointerRead">(),
   holdWrite: false,
 }));
 
@@ -28,17 +31,14 @@ vi.mock("../lib/mistNode", async (importOriginal) => ({
 }));
 vi.mock("@tik-choco/mistlib-web", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tik-choco/mistlib-web")>()),
-  storage_add: async (name: string, data: Uint8Array) => {
+  storage_kv_set: async (key: string, data: Uint8Array) => {
     if (device.holdWrite) await new Promise(() => {});
-    if (device.fail.has("bodyWrite")) throw new Error("OPFS write failed");
-    const cid = `${name}#${new TextDecoder().decode(data)}`;
-    device.blocks.set(cid, data);
-    return cid;
+    if (device.fail.has("write")) throw new Error("OPFS write failed");
+    device.kv.set(key, data);
   },
-  storage_get: async (cid: string) => {
-    const data = device.blocks.get(cid);
-    if (device.fail.has("bodyRead") || !data) throw new Error("OPFS read failed");
-    return data;
+  storage_kv_get: async (key: string) => {
+    if (device.fail.has("read")) throw new Error("OPFS read failed");
+    return device.kv.get(key);
   },
 }));
 
@@ -118,6 +118,7 @@ function expectUnsavedDraft(text: string) {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.spyOn(console, "warn").mockImplementation(() => {});
+  device.kv.clear();
   device.blocks.clear();
   device.values.clear();
   device.fail.clear();
@@ -128,10 +129,16 @@ beforeEach(() => {
       return device.values.get(key) ?? null;
     },
     setItem: (key: string, value: string) => {
-      if (key === POINTER && device.fail.has("pointerWrite")) throw new Error("QuotaExceededError");
       device.values.set(key, value);
     },
     removeItem: (key: string) => void device.values.delete(key),
+  });
+  vi.stubGlobal("navigator", {
+    language: "en",
+    languages: ["en"],
+    storage: fakeOpfs(device.blocks, () => {
+      if (device.fail.has("blockRead")) throw new Error("OPFS read failed");
+    }),
   });
   device.values.set("tc-travel:profile", JSON.stringify({ id: "test-traveller", name: "Test", color: "#b83", avatarEmoji: "🧭" }));
 });
@@ -143,11 +150,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-/** A device whose journal already holds OLD. */
+/** A device whose journal already holds OLD, as an earlier version stored it. */
 function seedOldEntry() {
   const list = [{ id: "entry-1", by: "test-traveller", at: 1, title: "Harbour", text: OLD, mood: "merry", geo: null }];
-  device.blocks.set("old-cid", new TextEncoder().encode(JSON.stringify(list)));
-  device.values.set(POINTER, "old-cid");
+  device.values.set(POINTER, addFakeFile(device.blocks, KEY, JSON.stringify(list)));
   return list;
 }
 
@@ -178,7 +184,7 @@ describe("solo journal: closing right after saving", () => {
   });
 });
 
-describe.each(["engine", "bodyWrite", "pointerWrite"] as const)("solo journal: %s failure", (fault) => {
+describe.each(["engine", "write"] as const)("solo journal: %s failure", (fault) => {
   it("keeps the draft and the stored text, and can be retried", async () => {
     seedOldEntry();
     await openApp();
@@ -224,7 +230,7 @@ describe.each(["engine", "bodyWrite", "pointerWrite"] as const)("solo journal: %
   });
 });
 
-describe.each(["engine", "bodyRead", "pointerRead"] as const)("solo journal: temporary %s failure while loading", (fault) => {
+describe.each(["engine", "read", "blockRead", "pointerRead"] as const)("solo journal: temporary %s failure while loading", (fault) => {
   it("reports it instead of an empty journal, then recovers the text on retry", async () => {
     seedOldEntry();
     device.fail.add(fault);
@@ -241,11 +247,12 @@ describe.each(["engine", "bodyRead", "pointerRead"] as const)("solo journal: tem
 
   it("does not let a new entry replace the unreadable journal", async () => {
     seedOldEntry();
+    const pointer = device.values.get(POINTER);
     device.fail.add(fault);
     await openApp();
     await writeNewEntry(NEW);
     expectUnsavedDraft(NEW);
-    expect(device.values.get(POINTER)).toBe("old-cid");
+    expect(device.values.get(POINTER)).toBe(pointer);
     device.fail.clear();
     await pressSave();
     expect(await reopenHealthy()).toEqual([NEW, OLD]);
@@ -257,7 +264,7 @@ describe("solo journal: entries from before the move to OPFS", () => {
     const list = seedOldEntry();
     device.values.delete(POINTER);
     device.values.set(KEY, JSON.stringify(list));
-    device.fail.add("bodyWrite");
+    device.fail.add("write");
     await openApp();
     expect(shownTexts()).toEqual([OLD]);
     await editEntryTo(NEW);

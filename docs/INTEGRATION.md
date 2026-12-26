@@ -84,9 +84,10 @@ HKDF は UTF-8 の鍵文字列、記録された salt、SHA-256、空の info �
   (lastCid → storage_get → envelope → decryptJson<FileBundle> → dataUrl → bytes)。
   `tc-storage-snapshot-v1` / `tc-storage-folder-keys-v1` への参照は完全削除。
 - `mistNode.ts`: `tc-storage-did-identity-v1` の直読みを**廃止**。代替は共有
-  ポインタ `tc-shared-did-identity-cid-v1` 経由の遅延採用: ノード初期化後に
+  ポインタ `tc-shared-did-identity-cid-v1` 経由の採用: ノードを作る前に
   端末内の identity 記録を読み、`.did` を検証して `tc-travel:nodeId` に
-  保存 (= 次回セッションから family DID で参加)。失敗時は今の nodeId のまま続ける。
+  保存し、そのセッションから使う。採用済みの DID と違えば新しい方に追従するので、
+  ほかのアプリで DID を作り直した場合も再読み込み 1 回で揃う。失敗時は今の nodeId のまま続ける。
   読み取りは `sharedDid.ts`: mistlib の KV `tc-shared-did-identity-v1` を優先し
   (ポインタは `kv:tc-shared-did-identity-v1`)、旧形式の CID なら OPFS の
   `mistlib-blocks` を直接読む。storage_get は使わず、記録もポインタも変更しない。

@@ -205,9 +205,7 @@ export function longestStreakDays(): number {
 // This mirror grows without bound over a traveller's lifetime (every pin's
 // free-text note + companion names, forever) so it no longer lives as a
 // single JSON blob in localStorage — it's kept in mistlib's OPFS-backed
-// storage via mistKv.ts (a storage_add/storage_get-based KV shim; see that
-// module's header for why it's not the real storage_kv_* yet), with only a
-// small CID pointer left in localStorage (`${JOURNEY_KEY}:cid`).
+// key-value store via mistKv.ts, which never leaves this device.
 //
 // Every reader in this codebase (useJourney, memories.ts's
 // useUnifiedJourney, gamification, etc.) expects synchronous access, so
@@ -254,7 +252,7 @@ function notifyJourney(): void {
   journeyListeners.forEach((fn) => fn());
 }
 
-/** One-time hydration: try the mist-storage pointer first, then fall back to
+/** One-time hydration: try mist storage first, then fall back to
  *  (and migrate away) a legacy full-blob localStorage copy, then an empty
  *  journey. Memoized via journeyLoadPromise so concurrent callers (a mounted
  *  useJourney() + an in-flight recordJourney()) converge on the same load. */
@@ -280,7 +278,7 @@ function ensureJourneyLoaded(): Promise<void> {
         // localStorage — never remove until the migrated copy is confirmed
         // written, so a failure here just leaves the old data in place.
         try {
-          await mistKvSet(JOURNEY_KEY, legacy, true);
+          await mistKvSet(JOURNEY_KEY, legacy);
           localStorage.removeItem(JOURNEY_KEY);
         } catch (error) {
           console.warn("tc-travel: journey migration to mist storage failed; keeping legacy localStorage copy", error);
@@ -470,7 +468,7 @@ export function restoreJourney(incoming: JourneyStore): Promise<void> {
     const diary = appendNewById(current.diary, incoming.diary, (entry) => entry.id);
     if (pins === current.pins && photos === current.photos && diary === current.diary) return;
     const next = { pins, photos, diary };
-    await mistKvSet(JOURNEY_KEY, next, true);
+    await mistKvSet(JOURNEY_KEY, next);
     if (journeyPersistTimer !== null) clearTimeout(journeyPersistTimer);
     journeyPersistTimer = null;
     journeyCache = next;

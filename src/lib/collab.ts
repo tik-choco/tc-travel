@@ -29,7 +29,7 @@ import {
   DELIVERY_RELIABLE,
   DELIVERY_UNRELIABLE,
 } from "@tik-choco/mistlib-web";
-import { sharedMistNodeScope, currentNodeId, addNodeEventHandler } from "./mistNode";
+import { sharedMistNodeScope, currentNodeId, addNodeEventHandler, ensureMistNode } from "./mistNode";
 import type { MistDelivery, MistNodeLike } from "@tik-choco/mistai";
 import { translate } from "./i18n";
 import "./common.i18n"; // registers common.anonymous for standalone importers (tests)
@@ -190,6 +190,7 @@ export interface MistNodeAccess {
 
 const defaultNodeAccess: MistNodeAccess = {
   async ensure() {
+    await ensureMistNode(); // settles the node id
     const handle = sharedMistNodeScope(currentNodeId());
     await handle.init();
     return handle;

@@ -80,8 +80,8 @@ function useLocalVersion(): void {
 // Pins carry a free-text note + companion names, and diary entries carry the
 // full entry text — both unbounded over a traveller's lifetime, so (per the
 // storage remediation plan — see docs/INTEGRATION.md) they no longer live as
-// a JSON blob in localStorage. They're kept in mistlib's OPFS-backed storage
-// via mistKv.ts, with only a small CID pointer left in localStorage. Photos
+// a JSON blob in localStorage. They're kept in mistlib's OPFS-backed
+// key-value store via mistKv.ts, which never leaves this device. Photos
 // (PHOTOS_KEY, just metadata — the bytes are already in IndexedDB) are left
 // on the plain loadList/saveList path below; they're small enough per audit.
 //
@@ -132,7 +132,7 @@ function createKvList<T extends { id: string }>(key: string, strict = false) {
           // localStorage — never remove until the migrated copy is
           // confirmed written, so a failure here just leaves the old data.
           try {
-            await mistKvSet(key, legacy, true);
+            await mistKvSet(key, legacy);
             localStorage.removeItem(key);
           } catch (error) {
             console.warn(`tc-travel: migration of "${key}" to mist storage failed; keeping legacy localStorage copy`, error);
@@ -166,7 +166,7 @@ function createKvList<T extends { id: string }>(key: string, strict = false) {
       const current = cache ?? [];
       const next = fn(current);
       if (next === current) return;
-      await mistKvSet(key, next, true);
+      await mistKvSet(key, next);
       if (persistTimer !== null) clearTimeout(persistTimer);
       persistTimer = null;
       cache = next;
@@ -174,7 +174,7 @@ function createKvList<T extends { id: string }>(key: string, strict = false) {
       try {
         localStorage.removeItem(key); // a legacy copy whose migration failed is now superseded
       } catch {
-        // harmless: the pointer takes precedence
+        // harmless: mist storage takes precedence
       }
     });
     chain = result.catch(() => {});

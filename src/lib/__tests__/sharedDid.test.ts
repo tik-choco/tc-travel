@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { storageGet, storageAdd, kvGet, kvSet, kvDelete } = vi.hoisted(() => ({
+const { getVersion, storageGet, storageAdd, kvGet, kvSet, kvDelete } = vi.hoisted(() => ({
+  getVersion: vi.fn(),
   storageGet: vi.fn(),
   storageAdd: vi.fn(),
   kvGet: vi.fn(),
@@ -10,9 +11,12 @@ const { storageGet, storageAdd, kvGet, kvSet, kvDelete } = vi.hoisted(() => ({
 vi.mock("@tik-choco/mistlib-web", () => ({
   MistNode: class {
     initialized = false;
+    nodeId: string;
+    constructor(nodeId: string) { this.nodeId = nodeId; }
     onEvent() {}
     async init() { this.initialized = true; }
   },
+  getVersion,
   storage_get: storageGet,
   storage_add: storageAdd,
   storage_kv_get: kvGet,
@@ -69,15 +73,15 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Starts the node, lets the background adoption finish, and returns the node ID for the next session. */
+/** Starts the node and returns its ID. */
 async function start(pointer?: string): Promise<string | undefined> {
   if (pointer !== undefined) values.set(POINTER, pointer);
   const { ensureMistNode, currentNodeId } = await import("../mistNode");
-  const initial = values.get(NODE_ID);
-  await expect(ensureMistNode()).resolves.toMatchObject({ initialized: true });
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  // Whatever happened, this session keeps its ID and the shared record is untouched.
-  expect(currentNodeId()).toBe(initial);
+  currentNodeId(); // a room may ask before the node exists
+  const node = await ensureMistNode();
+  expect(node).toMatchObject({ initialized: true, nodeId: values.get(NODE_ID) });
+  expect(currentNodeId()).toBe(values.get(NODE_ID));
+  // Whatever happened, the shared record is untouched.
   expect(values.get(POINTER)).toBe(pointer);
   for (const call of [storageGet, storageAdd, kvSet, kvDelete]) expect(call).not.toHaveBeenCalled();
   expect(JSON.stringify([...values])).not.toContain("dummy-private-key");
@@ -156,11 +160,30 @@ describe("adopting the shared family DID", () => {
     expect(await start(MANIFEST)).toBe("old-node");
   });
 
-  it("reads nothing without a pointer or when a DID is already in use", async () => {
+  it("reads nothing without a pointer", async () => {
     expect(await start()).toBe("old-node");
-    values.set(NODE_ID, "did:key:zDummyCurrent");
-    vi.resetModules();
-    expect(await start(KV_POINTER)).toBe("did:key:zDummyCurrent");
     expect(kvGet).not.toHaveBeenCalled();
+  });
+
+  it("loads the engine before reading the key-value store", async () => {
+    kvGet.mockResolvedValue(record());
+    await start(KV_POINTER);
+    expect(getVersion.mock.invocationCallOrder[0]).toBeLessThan(kvGet.mock.invocationCallOrder[0]);
+  });
+
+  it("follows a shared DID that was replaced, after one reload", async () => {
+    values.set(NODE_ID, "did:key:zDummyReplaced");
+    kvGet.mockResolvedValue(record());
+    expect(await start(KV_POINTER)).toBe(DID);
+  });
+
+  it.each([
+    ["is missing", () => {}],
+    ["is broken", () => { kvGet.mockResolvedValue(bytes("{")); }],
+    ["cannot be read", () => { kvGet.mockRejectedValue(new Error("unavailable")); }],
+  ])("keeps the DID in use when the shared record %s", async (_name, arrange) => {
+    values.set(NODE_ID, "did:key:zDummyCurrent");
+    arrange();
+    expect(await start(KV_POINTER)).toBe("did:key:zDummyCurrent");
   });
 });

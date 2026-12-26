@@ -86,13 +86,13 @@ export async function ensureMistNode(): Promise<InstanceType<typeof MistNode>> {
   if (!initPromise) {
     initPromise = (async () => {
       if (!node) {
+        await adoptSharedFamilyDid();
         // inviteSalt/inviteCode scope peer discovery to the tik-choco family
         // namespace — without them this node can't find any other app's peers.
         node = new MistNode(getPageNodeId(), mistSignalingConfig());
         node.onEvent(dispatchNodeEvent);
       }
       await node.init();
-      adoptSharedFamilyDid(); // fire-and-forget, never blocks or throws
       return node;
     })();
     // `.finally()` returns a NEW derived promise that also rejects when the
@@ -133,21 +133,18 @@ export const sharedMistNodeScope = createSharedNodeScope(() => {
   return facade;
 });
 
-// Lazily adopts the family-wide DID identity (if another app on this origin
-// has published one) by persisting it as tc-travel's own nodeId for the
-// NEXT session — this never re-initializes the node that's already running,
-// since mistlib-wasm supports only one active node per page and racing a
-// second init against it would throw. Best-effort: any failure just leaves
-// the existing nodeId in place.
-function adoptSharedFamilyDid(): void {
-  void (async () => {
-    try {
-      if (getPageNodeId().startsWith("did:")) return; // already on the family DID
-      const did = await readSharedDid();
-      if (!did) return;
-      localStorage.setItem(NODE_ID_KEY, did);
-    } catch (error) {
-      console.warn("tc-travel: failed to adopt shared family DID identity", error);
-    }
-  })();
+// Takes over the family-wide DID (if another app on this origin has published
+// one) as this page's node id. Runs before the node is created, because a
+// running node can't change its id: a DID that was replaced in another app is
+// in use here after one reload. Best-effort: any failure leaves the existing
+// node id in place.
+async function adoptSharedFamilyDid(): Promise<void> {
+  try {
+    const did = await readSharedDid();
+    if (!did || did === getPageNodeId()) return;
+    localStorage.setItem(NODE_ID_KEY, did);
+    pageNodeId = did;
+  } catch (error) {
+    console.warn("tc-travel: failed to adopt shared family DID identity", error);
+  }
 }
